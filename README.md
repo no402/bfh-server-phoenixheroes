@@ -18,7 +18,7 @@ One install command, one settings file.
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/no402/bfh-server-phoenixheroes/v0.1.0/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/no402/bfh-server-phoenixheroes/v0.1.1/install.sh | sudo bash
 ```
 
 The script asks for your server key (input hidden), writes `/opt/bfh-server/.env` and
@@ -36,7 +36,8 @@ curl -fsSL .../install.sh | sudo bash -s -- --dir /opt/bfh-server-2 --port 18568
 | `--voice` | `55125` | voice port (UDP) |
 | `--name` | `bfh-server` | container name |
 | `--game-from PATH` | | copy existing game files instead of downloading |
-| `--ref` | `v0.1.0` | tag or branch |
+| `--ref` | `v0.1.1` | tag or branch |
+| `--now` | | on upgrade: switch right away instead of at round end |
 
 Open the game and voice port (UDP) in your firewall, for example:
 
@@ -63,16 +64,20 @@ the launcher's file; any other exe is left alone and the update stops with an er
 
 ## Everyday use
 
-Run in the install directory:
+Run `bfhctl` in the install directory. Nothing drops players in the middle of a round:
+restart, stop and applying changes wait for the round end or an empty server
+(`--now` skips the wait). They run detached, so you can close the SSH session; progress
+goes to `bfhctl.log`.
 
 ```sh
-docker compose logs -f                        # server output
-docker compose exec bfh bfh-update status     # revision, player traffic, camera fix
-docker compose restart                        # restart now
-docker compose down / up -d                   # stop / start
+./bfhctl status              # container, revision, player traffic, camera fix
+./bfhctl logs                # server output
+./bfhctl restart             # restart at the next round end
+./bfhctl stop / start        # stop at the next round end / start
+nano .env && ./bfhctl apply  # change settings, active at the next round end
 ```
 
-Settings are in `.env` (see `.env.example`); apply changes with `docker compose up -d`.
+Settings are in `.env` (see `.env.example`).
 Server name, banner, player and bot counts are set in the Phoenix web console, which
 overrides the local files on every start. The map list stays local:
 `game/mods/bfheroes/Settings/maplist.con` (Windows line endings).
@@ -90,10 +95,12 @@ If Phoenix changes one of your settings files, your version stays and theirs is 
 Undo the last update: set `AUTO_UPDATE=0` in `.env`, then
 
 ```sh
-docker compose stop && docker compose run --rm bfh bfh-update rollback && docker compose up -d
+./bfhctl stop && docker compose run --rm bfh bfh-update rollback && ./bfhctl start
 ```
 
-Upgrade these scripts: run the install command again (`.env` and `game/` are kept).
+Upgrade these scripts: run the install command of the new release again. `.env`,
+`compose.override.yml` and `game/` are kept; the new image is built right away and
+activated at the next round end (`--now` to switch immediately).
 
 ## Several servers on one host
 
@@ -149,6 +156,7 @@ local `ServerSettings.con` on every start. The map list stays local.
 | `Dockerfile` | Debian + Wine image |
 | `entrypoint.sh` | update, start, restart-for-update loop |
 | `bfh-update.py` | updater, runs inside the container |
+| `bfhctl` | graceful restart / stop / apply on the host |
 | `patch_ea_exe.py` | turns EA's `BFHeroes.exe` into the launcher's (Phoenix team) |
 | `.env` | your settings and server key - keep private |
 

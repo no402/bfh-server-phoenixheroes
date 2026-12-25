@@ -11,6 +11,8 @@ Runs inside the container. The entrypoint calls it; you normally do not have to.
                                entrypoint restarts it with the new files
   bfh-update cameras           apply CAMERA_FIX (1 = turn off the round cameras, 0 = original)
   bfh-update rollback          put back the files replaced by the last update (server stopped)
+  bfh-update wait-idle         block until the round ends or the server is empty
+                               (used by bfhctl for graceful restarts)
 
 Source of truth: the public Phoenix manifest (no login). It installs a complete server
 from scratch: Phoenix files from their CDN, the original EA base files from EA's patch
@@ -490,6 +492,28 @@ def wait_for_round_end_or_empty(pid):
             return True
 
 
+def game_pid():
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                with open(f"/proc/{d}/cmdline", "rb") as f:
+                    if b"bfheroes.exe" in f.read().lower():
+                        return int(d)
+            except OSError:
+                pass
+    return None
+
+
+def cmd_wait_idle():
+    pid = game_pid()
+    if not pid:
+        log("game is not running")
+        return 0
+    log("waiting for round end or an empty server ...")
+    wait_for_round_end_or_empty(pid)
+    return 0
+
+
 def cmd_watch(pid):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     time.sleep(min(300, UPDATE_INTERVAL))
@@ -560,7 +584,7 @@ def main(argv):
             return 2
         return cmd_watch(int(argv[2]))
     fn = {"status": cmd_status, "check": cmd_check, "apply": cmd_apply,
-          "cameras": cmd_cameras, "rollback": cmd_rollback}.get(cmd)
+          "cameras": cmd_cameras, "rollback": cmd_rollback, "wait-idle": cmd_wait_idle}.get(cmd)
     if not fn:
         print(f"unknown command: {cmd} (see --help)", file=sys.stderr)
         return 2

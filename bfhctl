@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# bfhctl - graceful control of a Battlefield Heroes server installed with install.sh.
+# Run it in the install directory (or set BFH_DIR). Everything that would drop players
+# waits for the round end or an empty server first; --now skips the wait.
+#
+#   ./bfhctl status            container, revision, player traffic
+#   ./bfhctl apply [--now]     activate a new image or changed .env (only if something changed)
+#   ./bfhctl restart [--now]   restart the server
+#   ./bfhctl stop [--now]      stop the server
+#   ./bfhctl start             start the server
+#   ./bfhctl logs              follow the server output
+#
+# apply/restart/stop run detached (they survive a closed SSH session) and log to
+# bfhctl.log in the install directory.
+set -euo pipefail
+
+cd "${BFH_DIR:-$(dirname "$(readlink -f "$0")")}"
+[ -f compose.yml ] && [ -f .env ] || { echo "not an install directory: $(pwd)" >&2; exit 1; }
+LOG=bfhctl.log
+SVC=bfh
+
+say() { echo "[$(date '+%F %T')] $*"; }
+container() { docker compose ps -q "$SVC" 2>/dev/null; }
+running() { [ -n "$(container)" ] && [ "$(docker inspect -f '{{.State.Running}}' "$(container)")" = true ]; }
+
+# Does "docker compose up -d" have anything to do? (new image or changed configuration)
+changed() {
+  local c img want cfg have
+  c=$(container); [ -n "$c" ] || return 0
+  img=$(docker compose config --images "$SVC" | head -1)
+  want=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null || echo none)
+  [ "$want" = "$(docker inspect -f '{{.Image}}' "$c")" ] || return 0
+  cfg=$(docker compose config --hash "$SVC" | awk '{print $2}')
+  have=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$c")
+  [ "$cfg" != "$have" ]
+}
+
+wait_idle() {
+  running || return 0
+  say "waiting for round end or an empty server ..."
+  docker compose exec -T "$SVC" bfh-update wait-idle || true
+}
+
+# Re-run this script detached so it survives the SSH session ending.
+detach() {
+  if [ -z "${BFHCTL_DETACHED:-}" ]; then
+    BFHCTL_DETACHED=1 nohup setsid "$0" "$@" >> "$LOG" 2>&1 < /dev/null &
+    echo "Scheduled: '$*' runs at the next round end (or when the server is empty)."
+    echo "Follow it with: tail -f $(pwd)/$LOG"
+    exit 0
+  fi
+}
+
+cmd=${1:-status}; shift || true
+now=0; [ "${1:-}" = "--now" ] && now=1
+
+case "$cmd" in
+  status)
+    docker compose ps
+    running && docker compose exec -T "$SVC" bfh-update status || true ;;
+  apply)
+    if ! changed; then echo "Nothing to apply - image and settings are already active."; exit 0; fi
+    if ! running; then docker compose up -d; exit 0; fi
+    [ $now = 1 ] || { detach apply; wait_idle; }
+    say "applying ..."; docker compose up -d; say "done" ;;
+  restart)
+    if ! running; then docker compose up -d; exit 0; fi
+    [ $now = 1 ] || { detach restart; wait_idle; }
+    say "restarting ..."; docker compose up -d --force-recreate; say "done" ;;
+  stop)
+    [ $now = 1 ] || { detach stop; wait_idle; }
+    say "stopping ..."; docker compose stop; say "stopped" ;;
+  start)
+    docker compose up -d ;;
+  logs)
+    docker compose logs -f --tail 50 ;;
+  -h|--help|help)
+    sed -n '2,15p' "$0" ;;
+  *)
+    echo "unknown command: $cmd (see ./bfhctl help)" >&2; exit 2 ;;
+esac

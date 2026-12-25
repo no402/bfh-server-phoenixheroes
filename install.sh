@@ -12,6 +12,7 @@
 #                      server downloads the full game, ~2.4 GB, on first start)
 #   --ref REF          git tag or branch to install   (default: this release)
 #   --no-start         prepare everything, do not start
+#   --now              on upgrade: restart right away instead of at the next round end
 #
 # The server key is read from $SERVER_KEY or asked for interactively (not echoed).
 # Re-running upgrades the scripts; .env and game/ are kept.
@@ -23,7 +24,8 @@ PORT=18567
 VOICE=55125
 NAME=bfh-server
 GAME_FROM=""
-REF=v0.1.0          # set per release; the installer from a tag installs that tag
+REF=v0.1.1          # set per release; the installer from a tag installs that tag
+NOW=0
 START=1
 SRC="${BFH_SRC:-}"          # local source directory instead of GitHub (for testing)
 
@@ -36,6 +38,7 @@ while [ $# -gt 0 ]; do
     --game-from) GAME_FROM=$2; shift 2 ;;
     --ref) REF=$2; shift 2 ;;
     --no-start) START=0; shift ;;
+    --now) NOW=1; shift ;;
     -h|--help) sed -n '2,16p' "$0" 2>/dev/null || true; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -58,10 +61,10 @@ if [ -n "$SRC" ]; then
 else
   curl -fsSL "https://codeload.github.com/$REPO/tar.gz/$REF" | tar -xz -C "$tmp" --strip-components=1
 fi
-for f in Dockerfile .dockerignore entrypoint.sh bfh-update.py patch_ea_exe.py compose.yml .env.example README.md; do
+for f in Dockerfile .dockerignore entrypoint.sh bfh-update.py patch_ea_exe.py compose.yml .env.example README.md bfhctl; do
   install -m 0644 "$tmp/$f" "$DIR/$f"
 done
-chmod 0755 "$DIR/entrypoint.sh" "$DIR/bfh-update.py"
+chmod 0755 "$DIR/entrypoint.sh" "$DIR/bfh-update.py" "$DIR/bfhctl"
 
 # --- .env ---------------------------------------------------------------------------
 if [ ! -f "$DIR/.env" ]; then
@@ -100,15 +103,23 @@ chown -R 10001:10001 "$DIR/game"
 [ "$START" = 1 ] || { say "Prepared. Start with: cd $DIR && docker compose up -d --build"; exit 0; }
 
 # --- start --------------------------------------------------------------------------
-say "Building the image and starting the server ..."
-(cd "$DIR" && docker compose up -d --build)
+# A running server is never restarted in the middle of a round: the new image is built
+# now and bfhctl activates it at the next round end (or when the server is empty).
+say "Building the image ..."
+(cd "$DIR" && docker compose build --quiet)
+if [ -n "$(cd "$DIR" && docker compose ps -q --status running bfh 2>/dev/null)" ]; then
+  if [ "$NOW" = 1 ]; then "$DIR/bfhctl" apply --now; else "$DIR/bfhctl" apply; fi
+else
+  say "Starting the server ..."
+  (cd "$DIR" && docker compose up -d)
+fi
 cat <<EOF
 
 Done. Useful commands (in $DIR):
-  docker compose logs -f                          server output
-  docker compose exec bfh bfh-update status       revision, players, camera fix
-  docker compose restart                          restart now
-  nano .env && docker compose up -d               change settings
+  ./bfhctl status                 container, revision, player traffic
+  ./bfhctl logs                   server output
+  ./bfhctl restart                restart at the next round end (--now: right away)
+  nano .env && ./bfhctl apply     change settings, active at the next round end
 
 Open UDP $PORT and $VOICE in your firewall.
 EOF
