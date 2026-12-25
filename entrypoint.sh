@@ -1,0 +1,122 @@
+#!/bin/bash
+# Starts the Battlefield Heroes (Phoenix Heroes) dedicated server inside the container.
+#
+#  1. apply game updates from the Phoenix manifest (AUTO_UPDATE=1)
+#  2. write ports from .env into ServerSettings.con / voip.con
+#  3. start BFHeroes.exe under Wine, plus the update watcher in the background
+#  4. watcher found an update -> it waits for round end (or an empty server),
+#     stops the game, and we loop back to 1 without leaving the container.
+#
+# Any other exit of the game ends the container with the game's exit code, so Docker
+# restarts it (restart: unless-stopped) and "docker events" shows it as a crash.
+set -euo pipefail
+
+# "docker compose run --rm bfh bfh-update ..." runs a single command instead of the server
+if [ $# -gt 0 ]; then exec "$@"; fi
+
+GAME_DIR=/game
+STATE_DIR="$GAME_DIR/.bfh-update"
+WINE_LOG_DIR="$GAME_DIR/Logs/wine"
+WINE_LOG="$WINE_LOG_DIR/wine.log"
+WINE_LOG_MAX_MB=${WINE_LOG_MAX_MB:-50}
+GAME_PORT=${GAME_PORT:-18567}
+VOICE_PORT=${VOICE_PORT:-55125}
+AUTO_UPDATE=${AUTO_UPDATE:-1}
+
+mkdir -p "$STATE_DIR" "$WINE_LOG_DIR" "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+
+log() { local l="[$(date '+%F %T %Z')] $*"; echo "$l"; echo "$l" >> "$WINE_LOG"; }
+
+stopping=0
+child=""
+watcher=""
+on_stop() {
+  stopping=1
+  log "Stop signal received, stopping server ..."
+  [ -n "$watcher" ] && kill -TERM "$watcher" 2>/dev/null || true
+  [ -n "$child" ] && kill -TERM "$child" 2>/dev/null || true
+}
+trap on_stop TERM INT
+
+# --- server key ---------------------------------------------------------------
+if [ -z "${SERVER_KEY:-}" ]; then
+  log "ERROR: SERVER_KEY is not set. Put your server key into .env (SERVER_KEY=...)."
+  exit 1
+fi
+# The game reads the key from this file as well. It lives in the game folder only.
+( umask 077; printf '%s\n' "$SERVER_KEY" > "$GAME_DIR/server_key.txt" )
+
+# --- ports into the game config (keeps the CRLF line endings) ----------------------
+set_ports() {
+  local ss="$GAME_DIR/mods/bfheroes/Settings/ServerSettings.con"
+  if [ -f "$ss" ]; then
+    sed -i -E "s/^(sv\.serverPort )[0-9]+/\1${GAME_PORT}/" "$ss"
+  fi
+  if [ -f "$GAME_DIR/voip.con" ]; then
+    sed -i -E "1s/^[0-9]+/${VOICE_PORT}/" "$GAME_DIR/voip.con"
+  fi
+}
+
+# --- Wine prefix (named volume, created once) --------------------------------------
+if [ ! -d "$WINEPREFIX/drive_c" ]; then
+  log "Creating Wine prefix (32-bit) ..."
+  wineboot --init >/dev/null 2>&1 || true
+  wineserver -w
+fi
+
+# --- keep wine.log bounded ---------------------------------------------------------
+rotate_log() {
+  if [ -f "$WINE_LOG" ] && [ "$(stat -c %s "$WINE_LOG")" -gt $((WINE_LOG_MAX_MB * 1024 * 1024)) ]; then
+    mv -f "$WINE_LOG" "$WINE_LOG.1"
+  fi
+}
+
+cd "$GAME_DIR"
+while :; do
+  rotate_log
+  rm -f "$STATE_DIR/restart-requested"
+
+  if [ "$AUTO_UPDATE" = "1" ]; then
+    bfh-update apply || log "WARN: update failed, starting with the current files"
+  fi
+  bfh-update cameras || log "WARN: CAMERA_FIX step failed"
+  [ -f "$GAME_DIR/BFHeroes.exe" ] || { log "ERROR: BFHeroes.exe missing in $GAME_DIR - copy the game files first (see README)"; exit 1; }
+  set_ports
+
+  log "Starting server on UDP ${GAME_PORT} (voice ${VOICE_PORT}) | $(wine --version 2>/dev/null) | WINEDEBUG=${WINEDEBUG:-}"
+  start=$SECONDS
+  wine BFHeroes.exe \
+      +soldierName "${SERVER_KEY:0:8}" \
+      +dedicated 1 \
+      +multi 1 \
+      +lang "${LANG_CODE:-en}" \
+      +checkEntitlement 1 \
+      +magma 1 \
+      +magmaProtocol https \
+      +magmaHost "${MAGMA_HOST:-phoenixheroes.net}" \
+      +sessionId "$SERVER_KEY" > >(tee -a "$WINE_LOG") 2>&1 &
+  child=$!
+
+  if [ "$AUTO_UPDATE" = "1" ]; then
+    bfh-update watch --pid "$child" &
+    watcher=$!
+  fi
+
+  set +e
+  wait "$child"; rc=$?
+  # wait returns early when a signal arrives - wait for the real end
+  while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
+  set -e
+  [ -n "$watcher" ] && { kill -TERM "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; } || true
+  watcher=""
+  wineserver -k 2>/dev/null || true
+
+  if [ "$stopping" = "0" ] && [ -f "$STATE_DIR/restart-requested" ]; then
+    log "Server stopped for update (uptime $(( (SECONDS - start) / 60 )) min), restarting ..."
+    continue
+  fi
+  # This line format is stable; external tools may parse it.
+  log "Server exited, exit code $rc (uptime $(( (SECONDS - start) / 60 )) min)"
+  exit "$rc"
+done

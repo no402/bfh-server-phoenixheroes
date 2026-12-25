@@ -1,0 +1,64 @@
+# Battlefield Heroes (Phoenix Heroes) dedicated server.
+# All settings live in .env - this file normally needs no changes.
+#
+# The game is a third-party 32-bit Windows binary, so the container is locked down:
+# no root, no capabilities, read-only root filesystem, resource limits.
+
+services:
+  bfh:
+    build: .
+    image: ${IMAGE:-bfh-phoenix-server:latest}
+    container_name: ${CONTAINER_NAME:-bfh-server}
+    restart: unless-stopped
+
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m
+      - /run:rw,noexec,nosuid,nodev,size=16m
+    volumes:
+      - ./game:/game:rw                     # game files, settings, logs
+      - wineprefix:/data:rw                 # Wine prefix, created on first start
+      - /etc/localtime:/etc/localtime:ro    # log timestamps in host time
+
+    ports:
+      - "${BIND_IP:-0.0.0.0}:${GAME_PORT:-18567}:${GAME_PORT:-18567}/udp"
+      - "${BIND_IP:-0.0.0.0}:${VOICE_PORT:-55125}:${VOICE_PORT:-55125}/udp"
+
+    environment:
+      SERVER_KEY: ${SERVER_KEY:?SERVER_KEY missing in .env}
+      GAME_PORT: ${GAME_PORT:-18567}
+      VOICE_PORT: ${VOICE_PORT:-55125}
+      AUTO_UPDATE: ${AUTO_UPDATE:-1}
+      UPDATE_INTERVAL: ${UPDATE_INTERVAL:-3600}
+      UPDATE_MAX_WAIT: ${UPDATE_MAX_WAIT:-0}
+      CAMERA_FIX: ${CAMERA_FIX:-0}
+      PN_RELAUNCH: "1"                      # tells the backend that the server comes back after a stop
+      LANG_CODE: ${LANG_CODE:-en}
+      MAGMA_HOST: ${MAGMA_HOST:-phoenixheroes.net}
+      WINEDEBUG: ${WINEDEBUG:--all}
+
+    # The engine is single-threaded: about one core per server, ~450 MB RAM.
+    cpus: ${CPUS:-2.0}
+    mem_limit: ${MEM_LIMIT:-1536m}
+    memswap_limit: ${MEM_LIMIT:-1536m}
+    pids_limit: 256
+    ulimits:
+      nofile: { soft: 1024, hard: 2048 }
+
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+    healthcheck:
+      test: ["CMD", "pgrep", "-f", "BFHeroes.exe"]
+      interval: 30s
+      timeout: 5s
+      start_period: 180s
+      retries: 3
+
+volumes:
+  wineprefix:

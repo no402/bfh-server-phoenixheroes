@@ -1,0 +1,463 @@
+#!/usr/bin/env python3
+"""bfh-update - keeps a Battlefield Heroes (Phoenix Heroes) dedicated server up to date.
+
+Runs inside the container. The entrypoint calls it; you normally do not have to.
+
+  bfh-update status            installed / available revision, player activity, camera fix
+  bfh-update check             look for a new revision (exit code 10 = update available)
+  bfh-update apply             download + install changed files (server must be stopped)
+  bfh-update watch --pid PID   background watcher: on a new revision, download it, wait for
+                               round end or an empty server, then stop the game (PID) so the
+                               entrypoint restarts it with the new files
+  bfh-update cameras           apply CAMERA_FIX (1 = turn off the round cameras, 0 = original)
+  bfh-update rollback          put back the files replaced by the last update (server stopped)
+
+Source of truth: the public Phoenix manifest (no login). Every file is checked with sha256.
+Server-local settings (maplist.con, ServerSettings.con, modmanager.con, voip.con) are never
+overwritten; if Phoenix changes them upstream, the new version is saved next to them as
+<name>.upstream.
+
+Settings (environment, see .env.example):
+  MANIFEST_URL       default https://cdn.phoenixnetwork.net/game/4/manifest.json
+  UPDATE_INTERVAL    seconds between checks in watch mode (default 3600)
+  UPDATE_MAX_WAIT    give up waiting for round end after N seconds and restart anyway
+                     (default 0 = wait as long as it takes)
+  CAMERA_FIX         1 = work around the exit 42 crash at round start (default 0)
+"""
+import datetime, hashlib, json, os, re, shutil, signal, sys, time, urllib.parse, urllib.request, zipfile
+
+GAME = os.environ.get("GAME_DIR", "/game")
+STATE_DIR = os.path.join(GAME, ".bfh-update")
+STATE_FILE = os.path.join(STATE_DIR, "state.json")
+STAGING = os.path.join(STATE_DIR, "staging")
+BACKUP = os.path.join(STATE_DIR, "backup")
+RESTART_FLAG = os.path.join(STATE_DIR, "restart-requested")
+ROUNDS_LOG = os.path.join(GAME, "mm_ph_rounds.log")
+LEVELS = os.path.join(GAME, "mods", "bfheroes", "Levels")
+
+MANIFEST_URL = os.environ.get("MANIFEST_URL", "https://cdn.phoenixnetwork.net/game/4/manifest.json")
+UPDATE_INTERVAL = int(os.environ.get("UPDATE_INTERVAL", "3600"))
+UPDATE_MAX_WAIT = int(os.environ.get("UPDATE_MAX_WAIT", "0"))
+CAMERA_FIX = os.environ.get("CAMERA_FIX", "0") == "1"
+KEEP_BACKUPS = 2
+
+# No player sends packets -> the server is empty. Measured: one player ~30 UDP packets/s,
+# empty server 0/s. Counted in the container's own network namespace (no host access needed).
+EMPTY_PPS = 2
+EMPTY_SECONDS = 120
+
+PROTECTED = {p.lower() for p in (
+    "mods/bfheroes/Settings/maplist.con",
+    "mods/bfheroes/Settings/ServerSettings.con",
+    "mods/bfheroes/Settings/modmanager.con",
+    "voip.con",
+    "server_key.txt",
+)}
+
+# Exit 42 workaround suggested by the Phoenix team: comment out the four gameLogic camera
+# commands in every level's server.zip (GameModes/*/*/GameLogicSettings.con).
+CAMERA = re.compile(rb"(?im)^([ \t]*)(gameLogic\.(?:setTeamSpawnCamera|setOverheadCamAtDeath|"
+                    rb"setOverheadCamAtEndOfRound(?:Win|Lose)Team)\b)")
+CAMERA_SETTINGS = re.compile(r"(?i)^GameModes/[^/]+/[^/]+/GameLogicSettings\.con$")
+CAMERA_BACKUP = ".orig-cameras"
+
+
+def log(msg):
+    print(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] bfh-update: {msg}", flush=True)
+
+
+# ------------------------------------------------------------------ helpers
+
+def fetch(url, dest=None, timeout=120, tries=3):
+    for attempt in range(1, tries + 1):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "bfh-update/3"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                if dest is None:
+                    return r.read()
+                tmp = dest + ".part"
+                with open(tmp, "wb") as f:
+                    shutil.copyfileobj(r, f, 1 << 20)
+                os.replace(tmp, dest)
+                return None
+        except Exception:
+            if attempt == tries:
+                raise
+            time.sleep(5 * attempt)
+
+
+def manifest():
+    return json.loads(fetch(MANIFEST_URL, timeout=30))
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def file_ok(path, e):
+    return bool(path) and os.path.isfile(path) and os.path.getsize(path) == e["size"] and sha256(path) == e["sha256"]
+
+
+def load_state():
+    try:
+        with open(STATE_FILE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(st):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f, indent=1)
+    os.replace(tmp, STATE_FILE)
+
+
+def game_index():
+    """lowercase relative path -> real path (Windows game on a case-sensitive filesystem)."""
+    idx = {}
+    for d, dirs, files in os.walk(GAME):
+        if os.path.abspath(d) == os.path.abspath(STATE_DIR):
+            dirs[:] = []
+            continue
+        dirs[:] = [x for x in dirs if os.path.join(d, x) != STATE_DIR]
+        for fn in files:
+            p = os.path.join(d, fn)
+            idx[os.path.relpath(p, GAME).lower()] = p
+    return idx
+
+
+def target_path(rel, idx):
+    """Reuse the existing spelling; otherwise resolve folders case-insensitively."""
+    key = rel.lower()
+    if key in idx:
+        return idx[key]
+    cur, parts = GAME, rel.split("/")
+    for part in parts[:-1]:
+        match = None
+        if os.path.isdir(cur):
+            match = next((x for x in os.listdir(cur)
+                          if x.lower() == part.lower() and os.path.isdir(os.path.join(cur, x))), None)
+        cur = os.path.join(cur, match or part)
+    return os.path.join(cur, parts[-1])
+
+
+def rel_of(e):
+    return e["path"].replace("\\", "/")
+
+
+# ------------------------------------------------------------------ plan / stage / apply
+
+def plan(m, st):
+    """Files to download: (todo, protected_upstream_changes)."""
+    idx = game_index()
+    ignored = {p.replace("\\", "/").lower() for p in m.get("ignoredFiles", [])}
+    known = st.get("protected_upstream", {})
+    todo, upstream = [], []
+    for e in m["files"]:
+        rel = rel_of(e)
+        key = rel.lower()
+        if key in ignored:
+            continue
+        cur = idx.get(key)
+        if key in PROTECTED:
+            if not cur:
+                todo.append(e)                      # fresh install: take the default
+            elif known.get(key) not in (None, e["sha256"]):
+                upstream.append(e)                  # Phoenix changed it: save as .upstream
+            continue
+        if file_ok(cur, e):
+            continue
+        if cur and file_ok(cur + CAMERA_BACKUP, e):  # zip patched by CAMERA_FIX, original is current
+            continue
+        todo.append(e)
+    return todo, upstream
+
+
+def stage(m, entries):
+    """Download into staging/<revision>/ and verify. Reuses already staged files."""
+    rev = str(m.get("revision"))
+    d = os.path.join(STAGING, rev)
+    if os.path.isdir(STAGING):
+        for old in os.listdir(STAGING):
+            if old != rev:
+                shutil.rmtree(os.path.join(STAGING, old), ignore_errors=True)
+    total = 0
+    for e in entries:
+        rel = rel_of(e)
+        dest = os.path.join(d, rel)
+        if file_ok(dest, e):
+            continue
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        fetch(m["baseUrl"].rstrip("/") + "/" + urllib.parse.quote(rel), dest)
+        if not file_ok(dest, e):
+            raise RuntimeError(f"checksum mismatch for {rel}")
+        total += e["size"]
+    return d, total
+
+
+def cmd_apply():
+    st = load_state()
+    try:
+        m = manifest()
+    except Exception as ex:
+        log(f"WARN: manifest unreachable ({type(ex).__name__}), keeping current files")
+        return 0
+    rev = m.get("revision")
+    if "protected_upstream" not in st:          # first run: remember upstream versions
+        st["protected_upstream"] = {rel_of(e).lower(): e["sha256"] for e in m["files"]
+                                    if rel_of(e).lower() in PROTECTED}
+    todo, upstream = plan(m, st)
+    if not todo and not upstream:
+        if st.get("installed_revision") != rev:
+            log(f"files match revision {rev}")
+        st["installed_revision"] = rev
+        st["last_check"] = datetime.datetime.now().isoformat(timespec="seconds")
+        save_state(st)
+        shutil.rmtree(STAGING, ignore_errors=True)
+        return 0
+
+    log(f"updating to revision {rev}: {len(todo)} files"
+        + (f", {len(upstream)} upstream settings" if upstream else ""))
+    try:
+        d, total = stage(m, todo + upstream)
+    except Exception as ex:
+        log(f"ERROR: download failed ({ex}) - nothing changed")
+        return 1
+    if total:
+        log(f"downloaded {total / 1e6:.1f} MB")
+
+    idx = game_index()
+    bdir = os.path.join(BACKUP, str(rev))
+    shutil.rmtree(bdir, ignore_errors=True)
+    replaced = []
+    for e in todo:
+        rel = rel_of(e)
+        dst = target_path(rel, idx)
+        if os.path.exists(dst):
+            b = os.path.join(bdir, "files", rel)
+            os.makedirs(os.path.dirname(b), exist_ok=True)
+            shutil.copy2(dst, b)
+            replaced.append(rel)
+        if os.path.exists(dst + CAMERA_BACKUP):  # original was replaced, old backup is stale
+            os.remove(dst + CAMERA_BACKUP)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.move(os.path.join(d, rel), dst)
+    for e in upstream:
+        rel = rel_of(e)
+        dst = target_path(rel, idx) + ".upstream"
+        shutil.move(os.path.join(d, rel), dst)
+        st["protected_upstream"][rel.lower()] = e["sha256"]
+        log(f"NOTE: Phoenix changed {rel}; your version is kept, theirs saved as {os.path.basename(dst)}")
+    if replaced:
+        with open(os.path.join(bdir, "replaced.json"), "w") as f:
+            json.dump({"from_revision": st.get("installed_revision"), "to_revision": rev,
+                       "files": replaced}, f, indent=1)
+    backups = sorted(os.listdir(BACKUP), key=lambda x: os.path.getmtime(os.path.join(BACKUP, x))) \
+        if os.path.isdir(BACKUP) else []
+    for old in backups[:-KEEP_BACKUPS]:
+        shutil.rmtree(os.path.join(BACKUP, old), ignore_errors=True)
+    shutil.rmtree(STAGING, ignore_errors=True)
+    st["previous_revision"] = st.get("installed_revision")
+    st["installed_revision"] = rev
+    st["last_apply"] = datetime.datetime.now().isoformat(timespec="seconds")
+    save_state(st)
+    log(f"revision {rev} installed")
+    return 0
+
+
+def cmd_rollback():
+    if not os.path.isdir(BACKUP) or not os.listdir(BACKUP):
+        log("no backup available")
+        return 1
+    last = max(os.listdir(BACKUP), key=lambda x: os.path.getmtime(os.path.join(BACKUP, x)))
+    bdir = os.path.join(BACKUP, last)
+    with open(os.path.join(bdir, "replaced.json")) as f:
+        info = json.load(f)
+    idx = game_index()
+    for rel in info["files"]:
+        shutil.copy2(os.path.join(bdir, "files", rel), target_path(rel, idx))
+    st = load_state()
+    st["installed_revision"] = info.get("from_revision")
+    st["rolled_back_from"] = info.get("to_revision")
+    save_state(st)
+    log(f"restored {len(info['files'])} files from before revision {last}. "
+        "Set AUTO_UPDATE=0 in .env, otherwise the next start installs it again.")
+    return 0
+
+
+# ------------------------------------------------------------------ camera workaround (exit 42)
+
+def server_zips():
+    if not os.path.isdir(LEVELS):
+        return
+    for d, _, files in os.walk(LEVELS):
+        for fn in files:
+            if fn.lower() == "server.zip":
+                yield os.path.join(d, fn)
+
+
+def patch_zip(path):
+    with zipfile.ZipFile(path) as z:
+        items, n = [], 0
+        for info in z.infolist():
+            data = z.read(info)
+            if CAMERA_SETTINGS.match(info.filename):
+                data, k = CAMERA.subn(rb"\1rem \2", data)
+                n += k
+            items.append((info, data))
+    if not n:
+        return 0
+    if not os.path.exists(path + CAMERA_BACKUP):
+        shutil.copy2(path, path + CAMERA_BACKUP)
+    tmp = path + ".tmp"
+    with zipfile.ZipFile(tmp, "w") as z:
+        for info, data in items:
+            z.writestr(info, data)
+    os.replace(tmp, path)
+    return n
+
+
+def cmd_cameras():
+    zips = list(server_zips())
+    if CAMERA_FIX:
+        lines = sum(patch_zip(p) for p in zips)
+        if lines:
+            log(f"CAMERA_FIX: turned off {lines} camera lines")
+    else:
+        restored = 0
+        for p in zips:
+            if os.path.exists(p + CAMERA_BACKUP):
+                os.replace(p + CAMERA_BACKUP, p)
+                restored += 1
+        if restored:
+            log(f"CAMERA_FIX off: restored {restored} original server.zip")
+    return 0
+
+
+# ------------------------------------------------------------------ watcher
+
+def udp_in():
+    with open("/proc/net/snmp") as f:
+        rows = [l.split() for l in f if l.startswith("Udp:")]
+    return int(rows[1][rows[0].index("InDatagrams")])
+
+
+def rounds_logged():
+    try:
+        with open(ROUNDS_LOG, "rb") as f:
+            return sum(1 for l in f if b" ROUND " in l)
+    except OSError:
+        return None
+
+
+def wait_for_round_end_or_empty(pid):
+    start, rounds0 = time.time(), rounds_logged()
+    quiet_since, last_udp, last_t = None, udp_in(), time.time()
+    while True:
+        time.sleep(5)
+        if not os.path.exists(f"/proc/{pid}"):
+            return False
+        r = rounds_logged()
+        if rounds0 is not None and r is not None and r > rounds0:
+            log("round end detected")
+            return True
+        now, cur = time.time(), udp_in()
+        pps = (cur - last_udp) / max(now - last_t, 1)
+        last_udp, last_t = cur, now
+        if pps < EMPTY_PPS:
+            quiet_since = quiet_since or now
+            if now - quiet_since >= EMPTY_SECONDS:
+                log("server is empty")
+                return True
+        else:
+            quiet_since = None
+        if UPDATE_MAX_WAIT and now - start > UPDATE_MAX_WAIT:
+            log(f"no round end within {UPDATE_MAX_WAIT} s, restarting anyway")
+            return True
+
+
+def cmd_watch(pid):
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    time.sleep(min(300, UPDATE_INTERVAL))
+    while os.path.exists(f"/proc/{pid}"):
+        try:
+            m = manifest()
+            st = load_state()
+            if m.get("revision") != st.get("installed_revision") and st.get("rolled_back_from") != m.get("revision"):
+                todo, upstream = plan(m, st)
+                if todo or upstream:
+                    log(f"revision {m.get('revision')} available ({len(todo)} files), downloading ...")
+                    stage(m, todo + upstream)
+                    log("downloaded; waiting for round end or an empty server")
+                    if wait_for_round_end_or_empty(pid):
+                        open(RESTART_FLAG, "w").close()
+                        log("stopping the game to install the update")
+                        os.kill(pid, signal.SIGTERM)
+                        return 0
+                    return 0
+                st["installed_revision"] = m.get("revision")
+                save_state(st)
+        except Exception as ex:
+            log(f"WARN: update check failed ({type(ex).__name__}: {ex})")
+        time.sleep(UPDATE_INTERVAL)
+    return 0
+
+
+# ------------------------------------------------------------------ status / check
+
+def cmd_status():
+    st = load_state()
+    try:
+        avail = manifest().get("revision")
+    except Exception as ex:
+        avail = f"unknown ({type(ex).__name__})"
+    a = udp_in()
+    time.sleep(5)
+    pps = (udp_in() - a) / 5
+    zips = list(server_zips())
+    patched = sum(1 for p in zips if os.path.exists(p + CAMERA_BACKUP))
+    print(f"installed revision : {st.get('installed_revision', '?')}")
+    print(f"available revision : {avail}")
+    print(f"last update        : {st.get('last_apply', '-')}")
+    print(f"player traffic     : {pps:.0f} UDP packets/s ({'players online' if pps >= EMPTY_PPS else 'empty'})")
+    print(f"camera fix         : {'on' if CAMERA_FIX else 'off'} ({patched}/{len(zips)} server.zip patched)")
+    return 0
+
+
+def cmd_check():
+    st = load_state()
+    m = manifest()
+    todo, upstream = plan(m, st)
+    if todo or upstream:
+        print(f"update available: revision {m.get('revision')}, {len(todo)} files")
+        return 10
+    print(f"up to date (revision {m.get('revision')})")
+    return 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    cmd = argv[0]
+    if cmd == "watch":
+        if len(argv) != 3 or argv[1] != "--pid":
+            print("usage: bfh-update watch --pid PID", file=sys.stderr)
+            return 2
+        return cmd_watch(int(argv[2]))
+    fn = {"status": cmd_status, "check": cmd_check, "apply": cmd_apply,
+          "cameras": cmd_cameras, "rollback": cmd_rollback}.get(cmd)
+    if not fn:
+        print(f"unknown command: {cmd} (see --help)", file=sys.stderr)
+        return 2
+    return fn()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,8 @@
+# secrets and server data - never commit
+.env
+.env.*
+!.env.example
+game/
+server_key.txt
+*.key
+compose.override.yml
