@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Installs or upgrades a Battlefield Heroes (Phoenix Heroes) dedicated server in Docker.
 #
-#   curl -fsSL https://raw.githubusercontent.com/no402/bfh-server-phoenixheroes/main/install.sh | sudo bash
+#   curl -fsSL https://github.com/no402/bfh-server-phoenixheroes/releases/latest/download/install.sh | sudo bash
+#
+# The same command upgrades an existing install (add --dir if it is not /opt/bfh-server).
 #
 # Options (after "bash -s --"):
 #   --dir DIR          install directory              (default /opt/bfh-server)
@@ -9,12 +11,13 @@
 #   --name NAME        container name                 (default bfh-server)
 #   --game-from PATH   copy existing game files from PATH (optional; otherwise the
 #                      server downloads the full game, ~2.4 GB, on first start)
-#   --ref REF          git tag or branch to install   (default: this release)
+#   --ref REF          git tag or branch to install   (default: the latest release)
 #   --no-start         prepare everything, do not start
 #   --now              on upgrade: restart right away instead of at the next round end
 #
 # The server key is read from $SERVER_KEY or asked for interactively (not echoed).
-# Re-running upgrades the scripts; .env and game/ are kept.
+# Re-running upgrades the scripts; .env, compose.override.yml and game/ are kept, port and
+# container name are taken from the existing .env.
 set -euo pipefail
 
 REPO="no402/bfh-server-phoenixheroes"
@@ -22,22 +25,24 @@ DIR=/opt/bfh-server
 PORT=18567
 NAME=bfh-server
 GAME_FROM=""
-REF=v0.1.5          # set per release; the installer from a tag installs that tag
+REF=""          # set to the release tag by the release-asset workflow; empty = latest release
 NOW=0
 START=1
+PORT_SET=0
+NAME_SET=0
 SRC="${BFH_SRC:-}"          # local source directory instead of GitHub (for testing)
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir) DIR=$2; shift 2 ;;
-    --port) PORT=$2; shift 2 ;;
+    --port) PORT=$2; PORT_SET=1; shift 2 ;;
     --voice) echo "note: --voice is no longer needed (voice chat uses the game port)" >&2; shift 2 ;;
-    --name) NAME=$2; shift 2 ;;
+    --name) NAME=$2; NAME_SET=1; shift 2 ;;
     --game-from) GAME_FROM=$2; shift 2 ;;
     --ref) REF=$2; shift 2 ;;
     --no-start) START=0; shift ;;
     --now) NOW=1; shift ;;
-    -h|--help) sed -n '2,16p' "$0" 2>/dev/null || true; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0" 2>/dev/null || true; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -48,6 +53,19 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root (sudo), the game folder must be owned by UID 10001"
 command -v docker >/dev/null || die "Docker is not installed: https://docs.docker.com/engine/install/"
 docker compose version >/dev/null 2>&1 || die "the Docker Compose plugin is missing"
+
+# Upgrade: port and container name come from the existing .env unless given explicitly.
+if [ -f "$DIR/.env" ]; then
+  [ "$PORT_SET" = 1 ] || PORT=$(sed -n 's/^GAME_PORT=//p' "$DIR/.env" | tail -1 | tr -d '"' ); PORT=${PORT:-18567}
+  [ "$NAME_SET" = 1 ] || NAME=$(sed -n 's/^CONTAINER_NAME=//p' "$DIR/.env" | tail -1 | tr -d '"'); NAME=${NAME:-bfh-server}
+fi
+
+# No tag given (installer taken straight from the repository): use the latest release.
+if [ -z "$REF" ] && [ -z "$SRC" ]; then
+  REF=$(curl -fsSI "https://github.com/$REPO/releases/latest" | tr -d '\r' \
+        | awk 'tolower($1)=="location:" {print $2}' | sed 's#.*/##' || true)
+  [[ $REF =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "could not determine the latest release (use --ref)"
+fi
 
 # --- fetch the package --------------------------------------------------------------
 say "Installing into $DIR"

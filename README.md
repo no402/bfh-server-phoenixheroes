@@ -18,7 +18,7 @@ One install command, one settings file.
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/no402/bfh-server-phoenixheroes/v0.1.5/install.sh | sudo bash
+curl -fsSL https://github.com/no402/bfh-server-phoenixheroes/releases/latest/download/install.sh | sudo bash
 ```
 
 The script asks for your server key (input hidden), writes `/opt/bfh-server/.env` and
@@ -35,7 +35,7 @@ curl -fsSL .../install.sh | sudo bash -s -- --dir /opt/bfh-server-2 --port 18568
 | `--port` | `18567` | game port (UDP) |
 | `--name` | `bfh-server` | container name |
 | `--game-from PATH` | | copy existing game files instead of downloading |
-| `--ref` | `v0.1.5` | tag or branch |
+| `--ref` | latest release | tag or branch |
 | `--now` | | on upgrade: switch right away instead of at round end |
 
 Open the game port (UDP) in your firewall - voice chat uses it too - for example:
@@ -116,14 +116,18 @@ Undo the last update: set `AUTO_UPDATE=0` in `.env`, then
 ```
 
 Upgrade this package (game updates from Phoenix are installed automatically, see above):
+run the install command again - it always fetches the latest release. Add `--dir` if the
+server is not in `/opt/bfh-server`; port and container name are read from its `.env`.
 
 ```sh
-sudo ./bfhctl upgrade --check   # installed and latest release
-sudo ./bfhctl upgrade           # install the latest release
+curl -fsSL https://github.com/no402/bfh-server-phoenixheroes/releases/latest/download/install.sh \
+  | sudo bash -s -- --dir /opt/bfh-server-2
 ```
 
-It runs the installer of the latest release with your port and container name. `.env`,
-`compose.override.yml` and `game/` are kept; the new image is built right away and
+From v0.1.5 on, `sudo ./bfhctl upgrade` in the install directory does the same, and
+`./bfhctl upgrade --check` shows the installed and the latest release.
+
+`.env`, `compose.override.yml` and `game/` are kept; the new image is built right away and
 activated at the next round end (`--now` to switch immediately). Releases are listed at
 <https://github.com/no402/bfh-server-phoenixheroes/releases>.
 
