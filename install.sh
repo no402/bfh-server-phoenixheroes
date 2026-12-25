@@ -19,6 +19,9 @@
 # Re-running upgrades the scripts; .env, compose.override.yml and game/ are kept, port and
 # container name are taken from the existing .env.
 set -euo pipefail
+# Reproducible image IDs: without build attestations the same release builds the same image,
+# so re-running the installer does not restart the server for nothing.
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 
 REPO="no402/bfh-server-phoenixheroes"
 DIR=/opt/bfh-server
@@ -68,7 +71,10 @@ if [ -z "$REF" ] && [ -z "$SRC" ]; then
 fi
 
 # --- fetch the package --------------------------------------------------------------
-say "Installing into $DIR"
+FILES="Dockerfile .dockerignore entrypoint.sh bfh-update.py patch_ea_exe.py compose.yml .env.example README.md bfhctl"
+UPGRADE=0; [ -f "$DIR/compose.yml" ] && [ -f "$DIR/.env" ] && UPGRADE=1
+BUILT=0
+say "Installing $REF into $DIR"
 mkdir -p "$DIR"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -77,11 +83,38 @@ if [ -n "$SRC" ]; then
 else
   curl -fsSL "https://codeload.github.com/$REPO/tar.gz/$REF" | tar -xz -C "$tmp" --strip-components=1
 fi
-for f in Dockerfile .dockerignore entrypoint.sh bfh-update.py patch_ea_exe.py compose.yml .env.example README.md bfhctl; do
+for f in $FILES; do [ -f "$tmp/$f" ] || die "download incomplete ($f missing) - nothing changed"; done
+
+# Upgrade: build the new image from the download BEFORE touching the installation. If the
+# build fails, nothing has changed. What gets replaced is kept: the files in .previous/,
+# the image of the running server as <image>-previous. bfhctl switches back to both if the
+# new version does not become healthy (.previous/pending).
+if [ "$UPGRADE" = 1 ] && [ "$START" = 1 ]; then
+  img=$(cd "$DIR" && docker compose config --images bfh 2>/dev/null | head -1)
+  img=${img:-bfh-phoenix-server:latest}
+  c=$(cd "$DIR" && docker compose ps -q bfh 2>/dev/null || true)
+  if [ -n "$c" ]; then old_id=$(docker inspect -f '{{.Image}}' "$c")
+  else old_id=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null || true); fi
+  # Tag the current image first: once the build moves the tag, the old image may no longer
+  # be addressable (containerd image store).
+  prev=""
+  if [ -n "$old_id" ]; then docker tag "$old_id" "$img-previous" && prev="$img-previous"; fi
+  say "Building the new image ($img) ..."
+  docker build --quiet -t "$img" "$tmp" >/dev/null \
+    || die "image build failed - nothing changed, the server keeps running as before"
+  BUILT=1
+  rm -rf "$DIR/.previous"; mkdir -p "$DIR/.previous"; chmod 700 "$DIR/.previous"
+  for f in $FILES .version .env; do [ -f "$DIR/$f" ] && cp -p "$DIR/$f" "$DIR/.previous/"; done
+  if [ -n "$prev" ]; then echo "$prev" > "$DIR/.previous/image"
+  else say "note: the current image could not be kept - an automatic rollback restores the files only"; fi
+  touch "$DIR/.previous/pending"
+fi
+
+for f in $FILES; do
   install -m 0644 "$tmp/$f" "$DIR/$f"
 done
 chmod 0755 "$DIR/entrypoint.sh" "$DIR/bfh-update.py" "$DIR/bfhctl"
-echo "$REF" > "$DIR/.version"          # read by "bfhctl upgrade"
+echo "${REF:-local}" > "$DIR/.version"          # read by "bfhctl upgrade"
 
 # --- .env ---------------------------------------------------------------------------
 if [ ! -f "$DIR/.env" ]; then
@@ -134,11 +167,15 @@ chown -R 10001:10001 "$DIR/game"
 # --- start --------------------------------------------------------------------------
 # A running server is never restarted in the middle of a round: the new image is built
 # now and bfhctl activates it at the next round end (or when the server is empty).
-say "Building the image ..."
-(cd "$DIR" && docker compose build --quiet)
+if [ "$BUILT" = 0 ]; then
+  img=$(cd "$DIR" && docker compose config --images bfh | head -1)
+  say "Building the image ($img) ..."
+  docker build --quiet -t "${img:-bfh-phoenix-server:latest}" "$DIR" >/dev/null
+fi
 if [ -n "$(cd "$DIR" && docker compose ps -q --status running bfh 2>/dev/null)" ]; then
   if [ "$NOW" = 1 ]; then "$DIR/bfhctl" apply --now; else "$DIR/bfhctl" apply; fi
 else
+  rm -f "$DIR/.previous/pending"        # nothing running = nothing to fall back to automatically
   say "Starting the server ..."
   (cd "$DIR" && docker compose up -d)
 fi
