@@ -15,6 +15,7 @@
 # apply/restart/stop run detached (they survive a closed SSH session) and log to
 # bfhctl.log in the install directory.
 set -euo pipefail
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1   # same files -> same image ID (see install.sh)
 
 SELF=$(readlink -f "$0")            # absolute, so detach still finds us after cd
 cd "${BFH_DIR:-$(dirname "$SELF")}"
@@ -77,6 +78,42 @@ wait_idle() {
   exit 1
 }
 
+# After a switch the new container must become healthy (BFHeroes.exe running, Docker
+# healthcheck) and still be healthy a minute later. After an upgrade (.previous/pending,
+# written by install.sh) a failure switches back to the previous files and image.
+PKG_FILES="Dockerfile .dockerignore entrypoint.sh bfh-update.py patch_ea_exe.py compose.yml .env.example README.md bfhctl .version .env"
+health() {                                 # healthy | starting | unhealthy | restarting | ...
+  local c; c=$(container)
+  [ -n "$c" ] || { echo missing; return; }
+  docker inspect -f '{{if or .State.Restarting (gt .RestartCount 0)}}restarting{{else if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$c"
+}
+verify_or_rollback() {
+  local st i img
+  say "checking the new server ..."
+  for i in $(seq 1 90); do                  # up to 15 min (a game update may run first)
+    sleep 10; st=$(health)
+    case "$st" in healthy|unhealthy|restarting|exited|dead|missing) break ;; esac
+  done
+  if [ "$st" = healthy ]; then sleep 60; st=$(health); fi
+  if [ "$st" = healthy ]; then
+    rm -f .previous/pending; say "healthy - done"; return 0
+  fi
+  say "ERROR: server not healthy after the switch (state: $st)"
+  [ -f .previous/pending ] || { say "see: ./bfhctl logs"; return 1; }
+  say "rolling back to $(cat .previous/.version 2>/dev/null || echo 'the previous version') ..."
+  for f in $PKG_FILES; do [ -f ".previous/$f" ] && cp -p ".previous/$f" "$f"; done
+  if [ -f .previous/image ] && docker tag "$(cat .previous/image)" "$(docker compose config --images "$SVC" | head -1)"; then
+    :
+  else
+    say "WARNING: previous image not available - rebuilding it from the previous files"
+    docker build --quiet -t "$(docker compose config --images "$SVC" | head -1)" . >/dev/null
+  fi
+  rm -f .previous/pending
+  docker compose up -d
+  say "rolled back - the server runs the previous version again. Please report the failed upgrade."
+  return 1
+}
+
 # Re-run this script detached so it survives the SSH session ending.
 detach() {
   if [ -z "${BFHCTL_DETACHED:-}" ]; then
@@ -111,10 +148,10 @@ case "$cmd" in
     docker compose ps
     running && docker compose exec -T "$SVC" bfh-update status || true ;;
   apply)
-    if ! changed; then echo "Nothing to apply - image and settings are already active."; exit 0; fi
-    if ! running; then docker compose up -d; exit 0; fi
+    if ! changed; then rm -f .previous/pending; echo "Nothing to apply - image and settings are already active."; exit 0; fi
+    if ! running; then rm -f .previous/pending; docker compose up -d; exit 0; fi
     [ $now = 1 ] || { detach apply; wait_idle; }
-    say "applying ..."; docker compose up -d; say "done" ;;
+    say "applying ..."; docker compose up -d; verify_or_rollback ;;
   restart)
     if ! running; then docker compose up -d; exit 0; fi
     [ $now = 1 ] || { detach restart; wait_idle; }

@@ -23,7 +23,7 @@ WINE_LOG_MAX_MB=${WINE_LOG_MAX_MB:-50}
 GAME_PORT=${GAME_PORT:-18567}
 AUTO_UPDATE=${AUTO_UPDATE:-1}
 
-# Time zone for Wine (reads /etc/localtime -> /tmp/localtime) and everything else (TZ)
+# Time zone: Wine and the game read /etc/localtime (-> /tmp/localtime), the scripts read TZ
 TZ=${TZ:-UTC}
 if [ -e "/usr/share/zoneinfo/$TZ" ]; then
   ln -sfn "/usr/share/zoneinfo/$TZ" /tmp/localtime
@@ -94,7 +94,10 @@ while [ "$stopping" = "0" ]; do
 
   log "Starting server on UDP ${GAME_PORT} | $(wine --version 2>/dev/null) | WINEDEBUG=${WINEDEBUG:-}"
   start=$SECONDS
-  wine BFHeroes.exe \
+  # Without TZ: the game's C runtime (msvcrt) reads TZ itself and does not understand tz
+  # database names like Europe/Berlin (it falls back to UTC). Without it, Wine takes the
+  # zone from /etc/localtime, which follows TZ (see above).
+  env -u TZ wine BFHeroes.exe \
       +soldierName "${SERVER_KEY:0:8}" \
       +dedicated 1 \
       +multi 1 \
