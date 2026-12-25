@@ -1,7 +1,7 @@
 #!/bin/bash
 # Starts the Battlefield Heroes (Phoenix Heroes) dedicated server inside the container.
 #
-#  1. apply game updates from the Phoenix manifest (AUTO_UPDATE=1)
+#  1. install / update the game from the Phoenix manifest (AUTO_UPDATE=1)
 #  2. write ports from .env into ServerSettings.con / voip.con
 #  3. start BFHeroes.exe under Wine, plus the update watcher in the background
 #  4. watcher found an update -> it waits for round end (or an empty server),
@@ -44,8 +44,8 @@ if [ -z "${SERVER_KEY:-}" ]; then
   log "ERROR: SERVER_KEY is not set. Put your server key into .env (SERVER_KEY=...)."
   exit 1
 fi
-# The game reads the key from this file as well. It lives in the game folder only.
-( umask 077; printf '%s\n' "$SERVER_KEY" > "$GAME_DIR/server_key.txt" )
+# The key is only passed on the command line (+soldierName = first 8 characters,
+# +sessionId = full key). No file: server_key.txt is only read by Phoenix's .bat.
 
 # --- ports into the game config (keeps the CRLF line endings) ----------------------
 set_ports() {
@@ -73,7 +73,7 @@ rotate_log() {
 }
 
 cd "$GAME_DIR"
-while :; do
+while [ "$stopping" = "0" ]; do
   rotate_log
   rm -f "$STATE_DIR/restart-requested"
 
@@ -81,8 +81,9 @@ while :; do
     bfh-update apply || log "WARN: update failed, starting with the current files"
   fi
   bfh-update cameras || log "WARN: CAMERA_FIX step failed"
-  [ -f "$GAME_DIR/BFHeroes.exe" ] || { log "ERROR: BFHeroes.exe missing in $GAME_DIR - copy the game files first (see README)"; exit 1; }
+  [ -f "$GAME_DIR/BFHeroes.exe" ] || { log "ERROR: BFHeroes.exe missing in $GAME_DIR (install needs AUTO_UPDATE=1 and internet access)"; exit 1; }
   set_ports
+  [ "$stopping" = "0" ] || break
 
   log "Starting server on UDP ${GAME_PORT} (voice ${VOICE_PORT}) | $(wine --version 2>/dev/null) | WINEDEBUG=${WINEDEBUG:-}"
   start=$SECONDS
@@ -120,3 +121,5 @@ while :; do
   log "Server exited, exit code $rc (uptime $(( (SECONDS - start) / 60 )) min)"
   exit "$rc"
 done
+log "Stopped before the server started"
+exit 0

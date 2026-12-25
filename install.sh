@@ -8,7 +8,8 @@
 #   --port N           game port, UDP                 (default 18567)
 #   --voice N          voice port, UDP                (default 55125)
 #   --name NAME        container name                 (default bfh-server)
-#   --game-from PATH   copy the game files from PATH (a Phoenix launcher install)
+#   --game-from PATH   copy existing game files from PATH (optional; otherwise the
+#                      server downloads the full game, ~2.4 GB, on first start)
 #   --ref REF          git branch or tag to install   (default main)
 #   --no-start         prepare everything, do not start
 #
@@ -94,19 +95,7 @@ if [ -n "$GAME_FROM" ]; then
   cp -a "$GAME_FROM"/. "$DIR/game/"
 fi
 chown -R 10001:10001 "$DIR/game"
-
-if [ ! -f "$DIR/game/BFHeroes.exe" ]; then
-  cat <<EOF
-
-The game files are missing in $DIR/game.
-Install Phoenix Heroes with the launcher on a Windows PC, copy the whole game folder
-to $DIR/game on this server, then run:
-
-  cd $DIR && sudo chown -R 10001:10001 game && sudo docker compose up -d --build
-
-EOF
-  exit 0
-fi
+[ -f "$DIR/game/BFHeroes.exe" ] || say "No game files yet - the server downloads them on first start (~2.4 GB)"
 
 [ "$START" = 1 ] || { say "Prepared. Start with: cd $DIR && docker compose up -d --build"; exit 0; }
 

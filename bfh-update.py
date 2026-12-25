@@ -12,9 +12,11 @@ Runs inside the container. The entrypoint calls it; you normally do not have to.
   bfh-update cameras           apply CAMERA_FIX (1 = turn off the round cameras, 0 = original)
   bfh-update rollback          put back the files replaced by the last update (server stopped)
 
-Source of truth: the public Phoenix manifest (no login). Every file is checked with sha256.
-Server-local settings (maplist.con, ServerSettings.con, modmanager.con, voip.con) are never
-overwritten; if Phoenix changes them upstream, the new version is saved next to them as
+Source of truth: the public Phoenix manifest (no login). It installs a complete server
+from scratch: Phoenix files from their CDN, the original EA base files from EA's patch
+archives (HTTP range request + LZMA). Every file is checked with sha256.
+Server-local settings (installOnce in the manifest, plus voip.con) are only installed when
+missing; if Phoenix changes them upstream, the new version is saved next to them as
 <name>.upstream.
 
 Settings (environment, see .env.example):
@@ -24,7 +26,7 @@ Settings (environment, see .env.example):
                      (default 0 = wait as long as it takes)
   CAMERA_FIX         1 = work around the exit 42 crash at round start (default 0)
 """
-import datetime, hashlib, json, os, re, shutil, signal, sys, time, urllib.parse, urllib.request, zipfile
+import datetime, hashlib, json, lzma, os, re, shutil, signal, sys, time, urllib.parse, urllib.request, zipfile
 
 GAME = os.environ.get("GAME_DIR", "/game")
 STATE_DIR = os.path.join(GAME, ".bfh-update")
@@ -46,12 +48,13 @@ KEEP_BACKUPS = 2
 EMPTY_PPS = 2
 EMPTY_SECONDS = 120
 
+# Installed only when missing, never overwritten. The manifest marks these as installOnce;
+# voip.con is added because the entrypoint writes the voice port into it.
 PROTECTED = {p.lower() for p in (
     "mods/bfheroes/Settings/maplist.con",
     "mods/bfheroes/Settings/ServerSettings.con",
     "mods/bfheroes/Settings/modmanager.con",
     "voip.con",
-    "server_key.txt",
 )}
 
 # Exit 42 workaround suggested by the Phoenix team: comment out the four gameLogic camera
@@ -68,10 +71,10 @@ def log(msg):
 
 # ------------------------------------------------------------------ helpers
 
-def fetch(url, dest=None, timeout=120, tries=3):
+def fetch(url, dest=None, timeout=120, tries=3, headers=None):
     for attempt in range(1, tries + 1):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "bfh-update/3"})
+            req = urllib.request.Request(url, headers={"User-Agent": "bfh-update/3", **(headers or {})})
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 if dest is None:
                     return r.read()
@@ -151,25 +154,67 @@ def rel_of(e):
     return e["path"].replace("\\", "/")
 
 
+def entries(m):
+    """All files of a complete install, launcher rules:
+    - Phoenix "files" win over EA "cdnFiles" with the same path (case-insensitive)
+    - cdnFiles listed in ignoredFiles are skipped
+    Each entry gets "_src" = "phoenix" or "ea"."""
+    out, seen = [], set()
+    for e in m["files"]:
+        out.append(dict(e, _src="phoenix"))
+        seen.add(rel_of(e).lower())
+    ignored = {p.replace("\\", "/").lower() for p in m.get("ignoredFiles", [])}
+    for e in m.get("cdnFiles", []):
+        key = rel_of(e).lower()
+        if key not in seen and key not in ignored:
+            out.append(dict(e, _src="ea"))
+    return out
+
+
+def is_once(e):
+    return bool(e.get("installOnce")) or rel_of(e).lower() in PROTECTED
+
+
+def download(m, e, dest):
+    """Phoenix file: plain HTTPS. EA file: byte range of an LZMA-compressed patch archive.
+    URLs are built from the manifest each time (Phoenix may move the EA files)."""
+    rel = rel_of(e)
+    if e["_src"] == "phoenix":
+        fetch(m["baseUrl"].rstrip("/") + "/" + urllib.parse.quote(rel), dest)
+    else:
+        url = f"{m['customCdnUrl'].rstrip('/')}/build_{m['buildId']}/{e['archive']}"
+        start, end = e["offset"], e["offset"] + e["length"] - 1
+        data = fetch(url, headers={"Range": f"bytes={start}-{end}"})
+        if len(data) != e["length"]:
+            raise RuntimeError(f"range request for {rel} returned {len(data)} bytes, expected {e['length']}")
+        tmp = dest + ".part"
+        with open(tmp, "wb") as f:
+            f.write(lzma.decompress(data, format=lzma.FORMAT_ALONE))
+        os.replace(tmp, dest)
+    if not file_ok(dest, e):   # plain HTTP for EA files - the checksum is the only guarantee
+        raise RuntimeError(f"checksum mismatch for {rel} ({e['_src']})")
+
+
 # ------------------------------------------------------------------ plan / stage / apply
 
 def plan(m, st):
     """Files to download: (todo, protected_upstream_changes)."""
     idx = game_index()
-    ignored = {p.replace("\\", "/").lower() for p in m.get("ignoredFiles", [])}
     known = st.get("protected_upstream", {})
     todo, upstream = [], []
-    for e in m["files"]:
-        rel = rel_of(e)
-        key = rel.lower()
-        if key in ignored:
-            continue
+    for e in entries(m):
+        key = rel_of(e).lower()
         cur = idx.get(key)
-        if key in PROTECTED:
+        if is_once(e):
             if not cur:
                 todo.append(e)                      # fresh install: take the default
             elif known.get(key) not in (None, e["sha256"]):
                 upstream.append(e)                  # Phoenix changed it: save as .upstream
+            continue
+        if e["_src"] == "ea" and cur:
+            # EA base files are frozen; installed ones are never replaced. The launcher
+            # patches some of them after download (BFHeroes.exe, RendDX9.dll) - the
+            # original EA bytes would break a working install.
             continue
         if file_ok(cur, e):
             continue
@@ -179,7 +224,7 @@ def plan(m, st):
     return todo, upstream
 
 
-def stage(m, entries):
+def stage(m, items):
     """Download into staging/<revision>/ and verify. Reuses already staged files."""
     rev = str(m.get("revision"))
     d = os.path.join(STAGING, rev)
@@ -188,15 +233,13 @@ def stage(m, entries):
             if old != rev:
                 shutil.rmtree(os.path.join(STAGING, old), ignore_errors=True)
     total = 0
-    for e in entries:
+    for e in items:
         rel = rel_of(e)
         dest = os.path.join(d, rel)
         if file_ok(dest, e):
             continue
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        fetch(m["baseUrl"].rstrip("/") + "/" + urllib.parse.quote(rel), dest)
-        if not file_ok(dest, e):
-            raise RuntimeError(f"checksum mismatch for {rel}")
+        download(m, e, dest)
         total += e["size"]
     return d, total
 
@@ -210,8 +253,7 @@ def cmd_apply():
         return 0
     rev = m.get("revision")
     if "protected_upstream" not in st:          # first run: remember upstream versions
-        st["protected_upstream"] = {rel_of(e).lower(): e["sha256"] for e in m["files"]
-                                    if rel_of(e).lower() in PROTECTED}
+        st["protected_upstream"] = {rel_of(e).lower(): e["sha256"] for e in entries(m) if is_once(e)}
     todo, upstream = plan(m, st)
     if not todo and not upstream:
         if st.get("installed_revision") != rev:
@@ -222,8 +264,10 @@ def cmd_apply():
         shutil.rmtree(STAGING, ignore_errors=True)
         return 0
 
-    log(f"updating to revision {rev}: {len(todo)} files"
-        + (f", {len(upstream)} upstream settings" if upstream else ""))
+    size = sum(e["size"] for e in todo) / 1e6
+    log(f"updating to revision {rev}: {len(todo)} files, {size:.0f} MB"
+        + (f", {len(upstream)} upstream settings" if upstream else "")
+        + (" - first install, this takes a while" if size > 500 else ""))
     try:
         d, total = stage(m, todo + upstream)
     except Exception as ex:
