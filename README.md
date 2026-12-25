@@ -18,7 +18,7 @@ One install command, one settings file.
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/no402/bfh-server-phoenixheroes/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/no402/bfh-server-phoenixheroes/v0.1.0/install.sh | sudo bash
 ```
 
 The script asks for your server key (input hidden), writes `/opt/bfh-server/.env` and
@@ -36,9 +36,16 @@ curl -fsSL .../install.sh | sudo bash -s -- --dir /opt/bfh-server-2 --port 18568
 | `--voice` | `55125` | voice port (UDP) |
 | `--name` | `bfh-server` | container name |
 | `--game-from PATH` | | copy existing game files instead of downloading |
-| `--ref` | `main` | branch or tag |
+| `--ref` | `v0.1.0` | tag or branch |
 
-Open the game and voice port (UDP) in your firewall.
+Open the game and voice port (UDP) in your firewall, for example:
+
+```sh
+sudo ufw allow 18567/udp && sudo ufw allow 55125/udp
+```
+
+Docker publishes the ports itself, so with plain iptables/nftables the rules belong in
+the `DOCKER-USER` chain, not `INPUT`.
 
 ### Game files
 
@@ -70,9 +77,6 @@ Server name, banner, player and bot counts are set in the Phoenix web console, w
 overrides the local files on every start. The map list stays local:
 `game/mods/bfheroes/Settings/maplist.con` (Windows line endings).
 
-Several servers on one host: install each into its own directory with its own ports,
-container name and server key.
-
 ## Updates
 
 On start and then every hour (`UPDATE_INTERVAL`) the server compares its files with the
@@ -91,11 +95,50 @@ docker compose stop && docker compose run --rm bfh bfh-update rollback && docker
 
 Upgrade these scripts: run the install command again (`.env` and `game/` are kept).
 
+## Several servers on one host
+
+Install each server into its own directory with its own ports, container name and key:
+
+```sh
+curl -fsSL .../install.sh | sudo bash -s -- --dir /opt/bfh-server-2 --port 18568 --voice 55126 --name bfh-server-2
+```
+
+Host-specific extras (DNS servers, a fixed subnet, AppArmor profile, ...) go into
+`compose.override.yml` next to `compose.yml`. Docker Compose merges it automatically and
+the installer never touches it:
+
+```yaml
+services:
+  bfh:
+    dns: [1.1.1.1, 9.9.9.9]
+```
+
+## Uninstall
+
+```sh
+cd /opt/bfh-server && sudo docker compose down -v   # container, network, Wine prefix
+sudo rm -rf /opt/bfh-server                          # game files, settings and .env
+```
+
 ## Exit 42 crash
 
 Some servers occasionally exit with code 42 right after a round ends. Docker restarts
 them within seconds. `CAMERA_FIX=1` applies a workaround suggested by the Phoenix team
 (turns off the round cameras in the level files); `CAMERA_FIX=0` puts the originals back.
+
+## FAQ
+
+**The website's Restart button does nothing.** `PN_RELAUNCH=1` is set in `compose.yml`;
+the server must be restarted by Docker after it exits (`restart: unless-stopped`).
+
+**Does the server count as ranked?** Yes, as long as `BFHeroes.exe`, `dice_py.dll` and
+`pn_bfh.dll` are the files the updater installs (patched exe `b395103d...`).
+
+**Where are the logs?** `docker compose logs -f`, and the game's own logs in
+`game/mods/bfheroes/Logs/` and `game/Logs/wine/wine.log`.
+
+**Change server name, bots, max players?** In the Phoenix web console - it overrides the
+local `ServerSettings.con` on every start. The map list stays local.
 
 ## Files
 

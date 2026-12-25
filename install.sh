@@ -10,7 +10,7 @@
 #   --name NAME        container name                 (default bfh-server)
 #   --game-from PATH   copy existing game files from PATH (optional; otherwise the
 #                      server downloads the full game, ~2.4 GB, on first start)
-#   --ref REF          git branch or tag to install   (default main)
+#   --ref REF          git tag or branch to install   (default: this release)
 #   --no-start         prepare everything, do not start
 #
 # The server key is read from $SERVER_KEY or asked for interactively (not echoed).
@@ -23,7 +23,7 @@ PORT=18567
 VOICE=55125
 NAME=bfh-server
 GAME_FROM=""
-REF=main
+REF=v0.1.0          # set per release; the installer from a tag installs that tag
 START=1
 SRC="${BFH_SRC:-}"          # local source directory instead of GitHub (for testing)
 
