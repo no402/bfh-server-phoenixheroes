@@ -24,7 +24,7 @@ PORT=18567
 VOICE=55125
 NAME=bfh-server
 GAME_FROM=""
-REF=v0.1.1          # set per release; the installer from a tag installs that tag
+REF=v0.1.2          # set per release; the installer from a tag installs that tag
 NOW=0
 START=1
 SRC="${BFH_SRC:-}"          # local source directory instead of GitHub (for testing)
@@ -76,17 +76,30 @@ if [ ! -f "$DIR/.env" ]; then
   fi
   [ -n "$key" ] || die "no server key given (set SERVER_KEY=... or run interactively)"
   # values go through the environment, not the command line (not visible in ps)
+  tz=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo UTC)
   ( umask 077
-    K="$key" P="$PORT" V="$VOICE" N="$NAME" awk '
+    K="$key" P="$PORT" V="$VOICE" N="$NAME" Z="${tz:-UTC}" awk '
       /^SERVER_KEY=/     { print "SERVER_KEY=" ENVIRON["K"]; next }
       /^GAME_PORT=/      { print "GAME_PORT=" ENVIRON["P"]; next }
       /^VOICE_PORT=/     { print "VOICE_PORT=" ENVIRON["V"]; next }
       /^CONTAINER_NAME=/ { print "CONTAINER_NAME=" ENVIRON["N"]; next }
+      /^TZ=/             { print "TZ=" ENVIRON["Z"]; next }
       { print }' "$DIR/.env.example" > "$DIR/.env" )
   unset key
   say "Wrote $DIR/.env (mode 600)"
 else
   say "Keeping existing $DIR/.env"
+  # settings added in newer releases: append with their default (TZ = host time zone)
+  tz=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo UTC)
+  added=""
+  while IFS= read -r line; do
+    k=${line%%=*}
+    case "$line" in [A-Z]*=*) ;; *) continue ;; esac
+    grep -q "^#\{0,1\}$k=" "$DIR/.env" && continue
+    [ "$k" = TZ ] && line="TZ=${tz:-UTC}"
+    printf '%s\n' "$line" >> "$DIR/.env"; added="$added $k"
+  done < "$DIR/.env.example"
+  [ -z "$added" ] || say "Added new settings to .env:$added (see .env.example)"
 fi
 chmod 600 "$DIR/.env"
 

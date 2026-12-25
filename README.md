@@ -18,7 +18,7 @@ One install command, one settings file.
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/no402/bfh-server-phoenixheroes/v0.1.1/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/no402/bfh-server-phoenixheroes/v0.1.2/install.sh | sudo bash
 ```
 
 The script asks for your server key (input hidden), writes `/opt/bfh-server/.env` and
@@ -36,7 +36,7 @@ curl -fsSL .../install.sh | sudo bash -s -- --dir /opt/bfh-server-2 --port 18568
 | `--voice` | `55125` | voice port (UDP) |
 | `--name` | `bfh-server` | container name |
 | `--game-from PATH` | | copy existing game files instead of downloading |
-| `--ref` | `v0.1.1` | tag or branch |
+| `--ref` | `v0.1.2` | tag or branch |
 | `--now` | | on upgrade: switch right away instead of at round end |
 
 Open the game and voice port (UDP) in your firewall, for example:
@@ -91,6 +91,14 @@ files - the container keeps running.
 
 If Phoenix changes one of your settings files, your version stays and theirs is saved as
 `<name>.upstream` next to it.
+
+### Daily restart
+
+`DAILY_RESTART=05:00` in `.env` restarts the game once a day, at that time in the time zone
+`TZ` (e.g. `TZ=Europe/Berlin`; the installer sets the host's zone), as soon as the server is
+empty (default in new installs; leave it empty to turn it off). If players stay online,
+it waits up to `DAILY_RESTART_WINDOW` seconds (2 h) and then restarts at the next round
+end. The Phoenix team recommends a daily restart for servers that run for days.
 
 Undo the last update: set `AUTO_UPDATE=0` in `.env`, then
 

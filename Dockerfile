@@ -18,7 +18,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN dpkg --add-architecture i386 && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
-        wine wine32:i386 python3 ca-certificates tini procps && \
+        wine wine32:i386 python3 ca-certificates tini procps tzdata && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Unprivileged user; the game folder (bind mount) must belong to this UID.
