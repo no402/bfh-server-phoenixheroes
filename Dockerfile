@@ -21,6 +21,11 @@ RUN dpkg --add-architecture i386 && \
         wine wine32:i386 python3 ca-certificates tini procps tzdata && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
+# Wine takes the time zone from /etc/localtime, not from TZ. The root filesystem is
+# read-only at runtime, so /etc/localtime points into /tmp and the entrypoint links it to
+# the zone in TZ on every start.
+RUN ln -sf /tmp/localtime /etc/localtime
+
 # Unprivileged user; the game folder (bind mount) must belong to this UID.
 RUN useradd -m -u 10001 -s /usr/sbin/nologin bfh && \
     mkdir -p /data /game && chown bfh:bfh /data /game

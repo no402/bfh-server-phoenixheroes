@@ -23,6 +23,16 @@ WINE_LOG_MAX_MB=${WINE_LOG_MAX_MB:-50}
 GAME_PORT=${GAME_PORT:-18567}
 AUTO_UPDATE=${AUTO_UPDATE:-1}
 
+# Time zone for Wine (reads /etc/localtime -> /tmp/localtime) and everything else (TZ)
+TZ=${TZ:-UTC}
+if [ -e "/usr/share/zoneinfo/$TZ" ]; then
+  ln -sfn "/usr/share/zoneinfo/$TZ" /tmp/localtime
+else
+  echo "WARN: unknown time zone TZ=$TZ, using UTC" >&2
+  TZ=UTC; ln -sfn /usr/share/zoneinfo/UTC /tmp/localtime
+fi
+export TZ
+
 mkdir -p "$STATE_DIR" "$WINE_LOG_DIR" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 
