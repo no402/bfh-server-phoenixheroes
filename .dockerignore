@@ -2,3 +2,4 @@
 !Dockerfile
 !entrypoint.sh
 !bfh-update.py
+!patch_ea_exe.py

@@ -58,7 +58,7 @@ if [ -n "$SRC" ]; then
 else
   curl -fsSL "https://codeload.github.com/$REPO/tar.gz/$REF" | tar -xz -C "$tmp" --strip-components=1
 fi
-for f in Dockerfile .dockerignore entrypoint.sh bfh-update.py compose.yml .env.example README.md; do
+for f in Dockerfile .dockerignore entrypoint.sh bfh-update.py patch_ea_exe.py compose.yml .env.example README.md; do
   install -m 0644 "$tmp/$f" "$DIR/$f"
 done
 chmod 0755 "$DIR/entrypoint.sh" "$DIR/bfh-update.py"

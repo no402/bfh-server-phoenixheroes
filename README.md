@@ -50,10 +50,9 @@ with sha256. Nothing of the game is stored in this repository or in the image.
 Ranked works under Wine as long as `BFHeroes.exe`, `dice_py.dll` and `pn_bfh.dll` are
 unmodified (the updater keeps them that way).
 
-> **Known gap (Dec 2026):** a fully downloaded install currently exits with code 42 on
-> start, because the `BFHeroes.exe` from the EA archive is not the one the Phoenix launcher
-> installs. Until that is solved, copy `BFHeroes.exe` from a launcher install into `game/`
-> (or use `--game-from`). Installed EA files are never replaced by the updater.
+Like the launcher, the updater patches EA's `BFHeroes.exe` right after download so it
+loads `pn_bfh.dll` (`patch_ea_exe.py`, from the Phoenix team). The result is byte for byte
+the launcher's file; any other exe is left alone and the update stops with an error.
 
 ## Everyday use
 
@@ -107,6 +106,7 @@ them within seconds. `CAMERA_FIX=1` applies a workaround suggested by the Phoeni
 | `Dockerfile` | Debian + Wine image |
 | `entrypoint.sh` | update, start, restart-for-update loop |
 | `bfh-update.py` | updater, runs inside the container |
+| `patch_ea_exe.py` | turns EA's `BFHeroes.exe` into the launcher's (Phoenix team) |
 | `.env` | your settings and server key - keep private |
 
 The server key is passed to the game as `+soldierName <first 8 characters> +sessionId <key>`

@@ -64,6 +64,29 @@ CAMERA = re.compile(rb"(?im)^([ \t]*)(gameLogic\.(?:setTeamSpawnCamera|setOverhe
 CAMERA_SETTINGS = re.compile(r"(?i)^GameModes/[^/]+/[^/]+/GameLogicSettings\.con$")
 CAMERA_BACKUP = ".orig-cameras"
 
+# The launcher patches EA's BFHeroes.exe after download (import of pn_bfh.dll, large address
+# aware). patch_ea_exe.py (from the Phoenix team) does the same, byte for byte. The manifest
+# lists EA's hash; the patched file counts as up to date.
+EXE = "bfheroes.exe"
+PATCHER = os.environ.get("BFH_PATCHER", "/usr/local/bin/patch_ea_exe.py")
+
+
+def patcher():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("patch_ea_exe", PATCHER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def patched_hash(e):
+    """sha256 an installed file may have instead of the manifest's (only BFHeroes.exe)."""
+    if rel_of(e).lower() == EXE:
+        p = patcher()
+        if e["sha256"] == p.EA:
+            return p.PATCHED
+    return None
+
 
 def log(msg):
     print(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] bfh-update: {msg}", flush=True)
@@ -102,7 +125,32 @@ def sha256(path):
 
 
 def file_ok(path, e):
-    return bool(path) and os.path.isfile(path) and os.path.getsize(path) == e["size"] and sha256(path) == e["sha256"]
+    if not path or not os.path.isfile(path):
+        return False
+    if os.path.getsize(path) == e["size"] and sha256(path) == e["sha256"]:
+        return True
+    alt = patched_hash(e)
+    return bool(alt) and sha256(path) == alt
+
+
+def patch_exe(path):
+    """EA BFHeroes.exe -> launcher version. The patcher refuses unknown files."""
+    p = patcher()
+    with open(path, "rb") as f:
+        data = f.read()
+    h = hashlib.sha256(data).hexdigest()
+    if h == p.PATCHED:
+        return
+    if h != p.EA:
+        raise RuntimeError(f"unknown BFHeroes.exe (sha256 {h[:12]}), not patching")
+    out = p.patch(data)
+    if hashlib.sha256(out).hexdigest() != p.PATCHED:
+        raise RuntimeError("patched BFHeroes.exe has an unexpected sha256")
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(out)
+    os.replace(tmp, path)
+    log("BFHeroes.exe patched for Phoenix (pn_bfh.dll import)")
 
 
 def load_state():
@@ -193,6 +241,8 @@ def download(m, e, dest):
         os.replace(tmp, dest)
     if not file_ok(dest, e):   # plain HTTP for EA files - the checksum is the only guarantee
         raise RuntimeError(f"checksum mismatch for {rel} ({e['_src']})")
+    if rel.lower() == EXE:
+        patch_exe(dest)
 
 
 # ------------------------------------------------------------------ plan / stage / apply
@@ -210,11 +260,6 @@ def plan(m, st):
                 todo.append(e)                      # fresh install: take the default
             elif known.get(key) not in (None, e["sha256"]):
                 upstream.append(e)                  # Phoenix changed it: save as .upstream
-            continue
-        if e["_src"] == "ea" and cur:
-            # EA base files are frozen; installed ones are never replaced. The launcher
-            # patches some of them after download (BFHeroes.exe, RendDX9.dll) - the
-            # original EA bytes would break a working install.
             continue
         if file_ok(cur, e):
             continue
@@ -237,6 +282,8 @@ def stage(m, items):
         rel = rel_of(e)
         dest = os.path.join(d, rel)
         if file_ok(dest, e):
+            if rel.lower() == EXE:
+                patch_exe(dest)        # staged by an interrupted run: may still be EA's original
             continue
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         download(m, e, dest)
@@ -244,7 +291,24 @@ def stage(m, items):
     return d, total
 
 
+def ensure_exe_patched():
+    """Also covers an EA original that got into the game folder some other way."""
+    exe = game_index().get(EXE)
+    if exe:
+        patch_exe(exe)
+
+
 def cmd_apply():
+    try:
+        return _apply()
+    finally:
+        try:
+            ensure_exe_patched()
+        except Exception as ex:
+            log(f"ERROR: {ex}")
+
+
+def _apply():
     st = load_state()
     try:
         m = manifest()
