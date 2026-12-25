@@ -110,6 +110,8 @@ console.
 | `BIND_IP` | all | listen on one address only |
 | `CAMERA_FIX` | `0` | workaround for the occasional "exit 42" crash after a round |
 | `CPUS` / `MEM_LIMIT` | `2.0` / `1536m` | resources per server |
+| `WINEDEBUG` | `-all` | Wine debug output in `wine.log`; `err+all,+seh` to analyse crashes |
+| `GAME_OUTPUT_TO_DOCKER_LOGS` | `0` | also show the game output in `docker compose logs` |
 
 All settings with explanations: [`.env.example`](.env.example).
 
@@ -122,8 +124,55 @@ curl -fsSL https://github.com/no402/bfh-server-phoenixheroes/releases/latest/dow
   | sudo bash -s -- --dir /opt/bfh-server-2 --port 18568 --name bfh-server-2
 ```
 
-Host-specific extras (DNS servers, fixed subnet, AppArmor profile, ...) go into
-`compose.override.yml` next to `compose.yml`; Compose merges it and upgrades never touch it.
+## Host-specific settings (`compose.override.yml`)
+
+`compose.yml` belongs to the package and is replaced on every upgrade. Anything your host
+needs on top goes into `compose.override.yml` in the same directory: Docker Compose merges
+it automatically, and upgrades never touch it. Typical uses - DNS servers when the host
+firewall blocks Docker's resolver, a fixed subnet for firewall rules, an AppArmor profile,
+CPU priority:
+
+```yaml
+services:
+  bfh:
+    dns: [1.1.1.1, 9.9.9.9]
+    cpu_shares: 256
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.10.0/28
+```
+
+Settings that the package knows about (port, time zone, restarts, ...) belong in `.env`.
+
+## Common tasks
+
+All commands in the install directory (`cd /opt/bfh-server`).
+
+| Task | Command |
+|---|---|
+| Is it running, which revision? | `./bfhctl status` |
+| What did the server do? | `docker compose logs -f --tail 100` (start, updates, restarts) |
+| What did the game print? | `tail -f game/Logs/wine/wine.log` |
+| Change a setting | `nano .env && ./bfhctl apply` |
+| Restart | `./bfhctl restart` (round end) / `./bfhctl restart --now` |
+| Upgrade this package | `sudo ./bfhctl upgrade` |
+| Back up your settings | `tar czf ~/bfh-settings.tgz .env compose.override.yml game/mods/bfheroes/Settings/*.con` |
+
+**Capture a crash for the Phoenix team**
+
+1. In `.env` set `WINEDEBUG=err+all,+seh`, then `./bfhctl apply` (active at the next round
+   end). Wine now writes exception codes and addresses to `game/Logs/wine/wine.log`.
+2. Wait for the crash. Docker restarts the server by itself; the exit code is in
+   `docker compose logs` ("Server exited, exit code ...").
+3. Send the end of the log before the crash:
+   `grep -n "exit code" game/Logs/wine/wine.log | tail -1`, then the ~300 lines before
+   that line number. The log can contain your server key - search for it and remove it
+   before sharing.
+4. Set `WINEDEBUG=-all` again and `./bfhctl apply`.
+
+To see the game output in `docker compose logs` as well, set `GAME_OUTPUT_TO_DOCKER_LOGS=1`.
 
 ## Good to know
 
@@ -139,8 +188,8 @@ Host-specific extras (DNS servers, fixed subnet, AppArmor profile, ...) go into
 - **Changed settings files from Phoenix** are saved as `<name>.upstream` next to yours.
 - **Undo the last game update:** set `AUTO_UPDATE=0`, then
   `./bfhctl stop --now && docker compose run --rm bfh bfh-update rollback && ./bfhctl start`.
-- **Logs:** `docker compose logs -f`, the game's own in `game/mods/bfheroes/Logs/` and
-  `game/Logs/wine/wine.log`.
+- **Logs:** the game's own logs (rounds, modmanager, backend) are in
+  `game/mods/bfheroes/Logs/` and `game/modmanager.log`.
 - **The website's Restart button** works because Docker restarts the server after it exits
   (`PN_RELAUNCH=1`, `restart: unless-stopped`).
 
@@ -163,6 +212,7 @@ sudo rm -rf /opt/bfh-server                          # game files, settings and 
 | `bfh-update.py` | game updater, runs inside the container |
 | `bfhctl` | graceful restart / stop / apply / upgrade on the host |
 | `patch_ea_exe.py` | turns EA's `BFHeroes.exe` into the launcher's (Phoenix team) |
+| `SKILL.md` | operating guide for AI agents (same tasks as "Common tasks") |
 
 Nothing of the game is stored in this repository or in the image.
 </details>
