@@ -74,6 +74,7 @@ goes to `bfhctl.log`.
 ./bfhctl restart             # restart at the next round end
 ./bfhctl stop / start        # stop at the next round end / start
 nano .env && ./bfhctl apply  # change settings, active at the next round end
+sudo ./bfhctl upgrade        # newest release of this package, active at the next round end
 ```
 
 Settings are in `.env` (see `.env.example`).
@@ -114,9 +115,17 @@ Undo the last update: set `AUTO_UPDATE=0` in `.env`, then
 ./bfhctl stop --now && docker compose run --rm bfh bfh-update rollback && ./bfhctl start
 ```
 
-Upgrade these scripts: run the install command of the new release again. `.env`,
+Upgrade this package (game updates from Phoenix are installed automatically, see above):
+
+```sh
+sudo ./bfhctl upgrade --check   # installed and latest release
+sudo ./bfhctl upgrade           # install the latest release
+```
+
+It runs the installer of the latest release with your port and container name. `.env`,
 `compose.override.yml` and `game/` are kept; the new image is built right away and
-activated at the next round end (`--now` to switch immediately).
+activated at the next round end (`--now` to switch immediately). Releases are listed at
+<https://github.com/no402/bfh-server-phoenixheroes/releases>.
 
 ## Several servers on one host
 
