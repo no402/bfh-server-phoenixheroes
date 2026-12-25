@@ -77,13 +77,18 @@ nano .env && ./bfhctl apply  # change settings, active at the next round end
 ```
 
 Settings are in `.env` (see `.env.example`).
-Server name, banner, player and bot counts and the map list are set in the Phoenix web
-console, which overrides the local files on every start (local map list, if you edit it by
-hand: `game/mods/bfheroes/Settings/maplist.con`, Windows line endings).
+Server name, banner, player and bot counts are set in the Phoenix web console, which
+overrides the local files on every start.
 
-The server key is passed to the game on its command line, so on the host it is visible to
-root and to members of the `docker` group (`ps`, `docker inspect`). Keep both to trusted
-admins.
+The map list can be edited on the website too, but the change is written straight into
+`game/mods/bfheroes/Settings/maplist.con` on your server (Windows line endings) - the site
+keeps no copy and does not restore it. The updater never overwrites that file; **back it up**
+like your `.env`.
+
+The server key is passed to the game on its command line. By default **every local user on
+the host** can read it with `ps`, and the `docker` group with `docker inspect`. Run the
+server on a host without untrusted shell users, or hide other users' processes by mounting
+`/proc` with `hidepid=2`.
 
 ## Updates
 
@@ -155,8 +160,9 @@ the server must be restarted by Docker after it exits (`restart: unless-stopped`
 **Where are the logs?** `docker compose logs -f`, and the game's own logs in
 `game/mods/bfheroes/Logs/` and `game/Logs/wine/wine.log`.
 
-**Change server name, bots, max players, maps?** In the Phoenix web console - it
-overrides the local settings files on every start.
+**Change server name, bots, max players, maps?** In the Phoenix web console. Server
+settings are applied on every start; map list changes are written to your local
+`maplist.con`, so keep a backup of it.
 
 ## Files
 
