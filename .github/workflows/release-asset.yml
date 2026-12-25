@@ -1,0 +1,30 @@
+name: release-asset
+
+# Attaches install.sh to every published release, with REF set to the release tag, so
+#   https://github.com/no402/bfh-server-phoenixheroes/releases/latest/download/install.sh
+# always installs the newest release. No version number has to be edited per release.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  attach-installer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Pin the installer to this release and attach it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version tag: $TAG"; exit 1; }
+          sed -i "s/^REF=\"\"/REF=\"$TAG\"/" install.sh
+          grep -q "^REF=\"$TAG\"" install.sh || { echo "REF line not found in install.sh"; exit 1; }
+          bash -n install.sh
+          gh release upload "$TAG" install.sh --clobber --repo "$GITHUB_REPOSITORY"
