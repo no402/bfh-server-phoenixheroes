@@ -2,7 +2,7 @@
 # Starts the Battlefield Heroes (Phoenix Heroes) dedicated server inside the container.
 #
 #  1. install / update the game from the Phoenix manifest (AUTO_UPDATE=1)
-#  2. write ports from .env into ServerSettings.con / voip.con
+#  2. write the game port from .env into ServerSettings.con
 #  3. start BFHeroes.exe under Wine, plus the update watcher in the background
 #  4. watcher found an update (or the daily restart is due) -> it waits for round end
 #     or an empty server, stops the game, and we loop back to 1 without leaving the
@@ -21,7 +21,6 @@ WINE_LOG_DIR="$GAME_DIR/Logs/wine"
 WINE_LOG="$WINE_LOG_DIR/wine.log"
 WINE_LOG_MAX_MB=${WINE_LOG_MAX_MB:-50}
 GAME_PORT=${GAME_PORT:-18567}
-VOICE_PORT=${VOICE_PORT:-55125}
 AUTO_UPDATE=${AUTO_UPDATE:-1}
 
 mkdir -p "$STATE_DIR" "$WINE_LOG_DIR" "$XDG_RUNTIME_DIR"
@@ -54,9 +53,6 @@ set_ports() {
   if [ -f "$ss" ]; then
     sed -i -E "s/^(sv\.serverPort )[0-9]+/\1${GAME_PORT}/" "$ss"
   fi
-  if [ -f "$GAME_DIR/voip.con" ]; then
-    sed -i -E "1s/^[0-9]+/${VOICE_PORT}/" "$GAME_DIR/voip.con"
-  fi
 }
 
 # --- Wine prefix (named volume, created once) --------------------------------------
@@ -86,7 +82,7 @@ while [ "$stopping" = "0" ]; do
   set_ports
   [ "$stopping" = "0" ] || break
 
-  log "Starting server on UDP ${GAME_PORT} (voice ${VOICE_PORT}) | $(wine --version 2>/dev/null) | WINEDEBUG=${WINEDEBUG:-}"
+  log "Starting server on UDP ${GAME_PORT} | $(wine --version 2>/dev/null) | WINEDEBUG=${WINEDEBUG:-}"
   start=$SECONDS
   wine BFHeroes.exe \
       +soldierName "${SERVER_KEY:0:8}" \

@@ -6,7 +6,7 @@ One install command, one settings file.
 - Debian 13 + Wine 10 (32-bit prefix), no X server, no winetricks
 - Installs the complete game from the public Phoenix manifest (no Windows PC needed)
 - Updates are sha256-checked and installed at round end or when the server is empty
-- Your server settings (maplist, ServerSettings, modmanager, voip) are never overwritten
+- Your server settings (maplist, ServerSettings, modmanager) are never overwritten
 - Locked-down container: no root, no capabilities, read-only filesystem, resource limits
 
 ## Requirements
@@ -18,7 +18,7 @@ One install command, one settings file.
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/no402/bfh-server-phoenixheroes/v0.1.2/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/no402/bfh-server-phoenixheroes/v0.1.3/install.sh | sudo bash
 ```
 
 The script asks for your server key (input hidden), writes `/opt/bfh-server/.env` and
@@ -26,23 +26,22 @@ starts the server. The first start downloads the game (~2.4 GB) - watch it with
 `docker compose logs -f`. Options:
 
 ```sh
-curl -fsSL .../install.sh | sudo bash -s -- --dir /opt/bfh-server-2 --port 18568 --voice 55126 --name bfh-server-2
+curl -fsSL .../install.sh | sudo bash -s -- --dir /opt/bfh-server-2 --port 18568 --name bfh-server-2
 ```
 
 | Option | Default | |
 |---|---|---|
 | `--dir` | `/opt/bfh-server` | install directory |
 | `--port` | `18567` | game port (UDP) |
-| `--voice` | `55125` | voice port (UDP) |
 | `--name` | `bfh-server` | container name |
 | `--game-from PATH` | | copy existing game files instead of downloading |
-| `--ref` | `v0.1.2` | tag or branch |
+| `--ref` | `v0.1.3` | tag or branch |
 | `--now` | | on upgrade: switch right away instead of at round end |
 
-Open the game and voice port (UDP) in your firewall, for example:
+Open the game port (UDP) in your firewall - voice chat uses it too - for example:
 
 ```sh
-sudo ufw allow 18567/udp && sudo ufw allow 55125/udp
+sudo ufw allow 18567/udp
 ```
 
 Docker publishes the ports itself, so with plain iptables/nftables the rules belong in
@@ -78,9 +77,13 @@ nano .env && ./bfhctl apply  # change settings, active at the next round end
 ```
 
 Settings are in `.env` (see `.env.example`).
-Server name, banner, player and bot counts are set in the Phoenix web console, which
-overrides the local files on every start. The map list stays local:
-`game/mods/bfheroes/Settings/maplist.con` (Windows line endings).
+Server name, banner, player and bot counts and the map list are set in the Phoenix web
+console, which overrides the local files on every start (local map list, if you edit it by
+hand: `game/mods/bfheroes/Settings/maplist.con`, Windows line endings).
+
+The server key is passed to the game on its command line, so on the host it is visible to
+root and to members of the `docker` group (`ps`, `docker inspect`). Keep both to trusted
+admins.
 
 ## Updates
 
@@ -94,7 +97,7 @@ If Phoenix changes one of your settings files, your version stays and theirs is 
 
 ### Daily restart
 
-`DAILY_RESTART=05:00` in `.env` restarts the game once a day, at that time in the time zone
+`DAILY_RESTART=05:00` in `.env` (several times: `05:00,17:00`) restarts the game once a day, at that time in the time zone
 `TZ` (e.g. `TZ=Europe/Berlin`; the installer sets the host's zone), as soon as the server is
 empty (default in new installs; leave it empty to turn it off). If players stay online,
 it waits up to `DAILY_RESTART_WINDOW` seconds (2 h) and then restarts at the next round
@@ -103,7 +106,7 @@ end. The Phoenix team recommends a daily restart for servers that run for days.
 Undo the last update: set `AUTO_UPDATE=0` in `.env`, then
 
 ```sh
-./bfhctl stop && docker compose run --rm bfh bfh-update rollback && ./bfhctl start
+./bfhctl stop --now && docker compose run --rm bfh bfh-update rollback && ./bfhctl start
 ```
 
 Upgrade these scripts: run the install command of the new release again. `.env`,
@@ -115,7 +118,7 @@ activated at the next round end (`--now` to switch immediately).
 Install each server into its own directory with its own ports, container name and key:
 
 ```sh
-curl -fsSL .../install.sh | sudo bash -s -- --dir /opt/bfh-server-2 --port 18568 --voice 55126 --name bfh-server-2
+curl -fsSL .../install.sh | sudo bash -s -- --dir /opt/bfh-server-2 --port 18568 --name bfh-server-2
 ```
 
 Host-specific extras (DNS servers, a fixed subnet, AppArmor profile, ...) go into
@@ -152,8 +155,8 @@ the server must be restarted by Docker after it exits (`restart: unless-stopped`
 **Where are the logs?** `docker compose logs -f`, and the game's own logs in
 `game/mods/bfheroes/Logs/` and `game/Logs/wine/wine.log`.
 
-**Change server name, bots, max players?** In the Phoenix web console - it overrides the
-local `ServerSettings.con` on every start. The map list stays local.
+**Change server name, bots, max players, maps?** In the Phoenix web console - it
+overrides the local settings files on every start.
 
 ## Files
 
