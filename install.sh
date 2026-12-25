@@ -63,6 +63,7 @@ for f in Dockerfile .dockerignore entrypoint.sh bfh-update.py patch_ea_exe.py co
   install -m 0644 "$tmp/$f" "$DIR/$f"
 done
 chmod 0755 "$DIR/entrypoint.sh" "$DIR/bfh-update.py" "$DIR/bfhctl"
+echo "$REF" > "$DIR/.version"          # read by "bfhctl upgrade"
 
 # --- .env ---------------------------------------------------------------------------
 if [ ! -f "$DIR/.env" ]; then
@@ -129,6 +130,7 @@ Done. Useful commands (in $DIR):
   ./bfhctl status                 container, revision, player traffic
   ./bfhctl logs                   server output
   ./bfhctl restart                restart at the next round end (--now: right away)
+  sudo ./bfhctl upgrade           newest release of this package, active at the next round end
   nano .env && ./bfhctl apply     change settings, active at the next round end
 
 Open UDP $PORT in your firewall.

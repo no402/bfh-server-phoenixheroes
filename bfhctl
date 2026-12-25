@@ -9,6 +9,8 @@
 #   ./bfhctl stop [--now]      stop the server
 #   ./bfhctl start             start the server
 #   ./bfhctl logs              follow the server output
+#   ./bfhctl upgrade [--now]   install the latest release of this package (switch at round end)
+#   ./bfhctl upgrade --check   only show installed and latest release
 #
 # apply/restart/stop run detached (they survive a closed SSH session) and log to
 # bfhctl.log in the install directory.
@@ -85,8 +87,24 @@ detach() {
   fi
 }
 
+REPO=no402/bfh-server-phoenixheroes
+
+# Latest release tag, from the redirect of github.com/<repo>/releases/latest (no API token,
+# no rate limit). Only plain version tags are accepted - never a branch.
+latest_release() {
+  local loc
+  loc=$(curl -fsSI "https://github.com/$REPO/releases/latest" | tr -d '\r' | awk 'tolower($1)=="location:" {print $2}' || true)
+  loc=${loc##*/}
+  [[ $loc =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "could not determine the latest release" >&2; return 1; }
+  echo "$loc"
+}
+installed_release() { cat .version 2>/dev/null || echo unknown; }
+
 cmd=${1:-status}; shift || true
-now=0; [ "${1:-}" = "--now" ] && now=1
+now=0; check=0
+for a in "$@"; do
+  case "$a" in --now) now=1 ;; --check) check=1 ;; esac
+done
 
 case "$cmd" in
   status)
@@ -108,8 +126,20 @@ case "$cmd" in
     docker compose up -d ;;
   logs)
     docker compose logs -f --tail 50 ;;
+  upgrade)
+    have=$(installed_release); want=$(latest_release)
+    echo "installed: $have   latest release: $want"
+    [ $check = 1 ] && exit 0
+    [ "$have" != "$want" ] || { echo "Already up to date."; exit 0; }
+    [ "$(id -u)" = 0 ] || { echo "run as root (sudo ./bfhctl upgrade)" >&2; exit 1; }
+    port=$(sed -n 's/^GAME_PORT=//p' .env | tail -1); name=$(sed -n 's/^CONTAINER_NAME=//p' .env | tail -1)
+    inst=$(mktemp); trap 'rm -f "$inst"' EXIT
+    curl -fsSL "https://raw.githubusercontent.com/$REPO/$want/install.sh" -o "$inst"
+    args=(--dir "$(pwd)" --port "${port:-18567}" --name "${name:-bfh-server}" --ref "$want")
+    [ $now = 1 ] && args+=(--now)
+    bash "$inst" "${args[@]}" ;;
   -h|--help|help)
-    sed -n '2,15p' "$SELF" ;;
+    sed -n '2,16p' "$SELF" ;;
   *)
     echo "unknown command: $cmd (see ./bfhctl help)" >&2; exit 2 ;;
 esac
