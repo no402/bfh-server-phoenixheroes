@@ -46,6 +46,7 @@ services:
       LANG_CODE: ${LANG_CODE:-en}
       MAGMA_HOST: ${MAGMA_HOST:-phoenixheroes.net}
       WINEDEBUG: ${WINEDEBUG:--all}
+      GAME_OUTPUT_TO_DOCKER_LOGS: ${GAME_OUTPUT_TO_DOCKER_LOGS:-0}
 
     # The engine is single-threaded: about one core per server, ~450 MB RAM.
     cpus: ${CPUS:-2.0}

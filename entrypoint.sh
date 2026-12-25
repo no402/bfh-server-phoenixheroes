@@ -36,7 +36,7 @@ export TZ
 mkdir -p "$STATE_DIR" "$WINE_LOG_DIR" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 
-log() { local l="[$(date '+%F %T %Z')] $*"; echo "$l"; echo "$l" >> "$WINE_LOG"; }
+log() { local l="[$(date '+%F %T')] $*"; echo "$l"; echo "$l" >> "$WINE_LOG"; }
 
 stopping=0
 child=""
@@ -72,6 +72,25 @@ if [ ! -d "$WINEPREFIX/drive_c" ]; then
   wineserver -w
 fi
 
+# --- game output -------------------------------------------------------------------
+# Everything Wine and the game print goes to wine.log, each line with a timestamp. The
+# Docker log only shows this script and the updater, unless GAME_OUTPUT_TO_DOCKER_LOGS=1.
+# NtGetContextThread traces (WINEDEBUG +seh) are dropped: thousands per hour, no value.
+game_output() {
+  WINE_LOG="$WINE_LOG" python3 -u -c '
+import os, sys, time
+log = open(os.environ["WINE_LOG"], "ab")
+echo = os.environ.get("GAME_OUTPUT_TO_DOCKER_LOGS", "0") == "1"
+for line in sys.stdin.buffer:
+    if b"trace:seh:NtGetContextThread" in line:
+        continue
+    line = time.strftime("[%Y-%m-%d %H:%M:%S] ").encode() + line
+    log.write(line); log.flush()
+    if echo:
+        sys.stdout.buffer.write(line); sys.stdout.flush()
+'
+}
+
 # --- keep wine.log bounded ---------------------------------------------------------
 rotate_log() {
   if [ -f "$WINE_LOG" ] && [ "$(stat -c %s "$WINE_LOG")" -gt $((WINE_LOG_MAX_MB * 1024 * 1024)) ]; then
@@ -106,7 +125,7 @@ while [ "$stopping" = "0" ]; do
       +magma 1 \
       +magmaProtocol https \
       +magmaHost "${MAGMA_HOST:-phoenixheroes.net}" \
-      +sessionId "$SERVER_KEY" > >(tee -a "$WINE_LOG") 2>&1 &
+      +sessionId "$SERVER_KEY" > >(game_output) 2>&1 &
   child=$!
 
   if [ "$AUTO_UPDATE" = "1" ] || [ -n "${DAILY_RESTART:-}" ]; then
