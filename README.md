@@ -65,6 +65,9 @@ curl -fsSL https://github.com/no402/bfh-server-phoenixheroes/releases/latest/dow
   | sudo bash -s -- --dir /opt/bfh-server-2
 ```
 
+Container managers (Dockhand, What's Up Docker, Watchtower) are told to leave the
+container alone - the image is built locally and an automatic recreate would end the round.
+
 Since v0.1.5 `sudo ./bfhctl upgrade` does the same, `./bfhctl upgrade --check` only shows
 the installed and the latest release. Watch the repository (Watch -> Custom -> Releases) to
 hear about new ones.
