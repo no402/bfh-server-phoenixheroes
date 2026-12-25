@@ -14,7 +14,8 @@
 # bfhctl.log in the install directory.
 set -euo pipefail
 
-cd "${BFH_DIR:-$(dirname "$(readlink -f "$0")")}"
+SELF=$(readlink -f "$0")            # absolute, so detach still finds us after cd
+cd "${BFH_DIR:-$(dirname "$SELF")}"
 [ -f compose.yml ] && [ -f .env ] || { echo "not an install directory: $(pwd)" >&2; exit 1; }
 LOG=bfhctl.log
 SVC=bfh
@@ -35,16 +36,49 @@ changed() {
   [ "$cfg" != "$have" ]
 }
 
+# Wait for the next round end (+10 s for the end-of-round stats) or an empty server
+# (no player packets for 120 s). Normally done inside the container; a container from an
+# older release has no wait-idle, then we watch the same signals from the host: the rounds
+# log in game/ and the UDP counters of the container's network namespace.
+host_wait_idle() {
+  local pid r0 r last now cur quiet=""
+  pid=$(docker inspect -f '{{.State.Pid}}' "$(container)")
+  [ -r "/proc/$pid/net/snmp" ] || return 1
+  udp() { awk '/^Udp:/{n++} n==2{print $2; exit}' "/proc/$pid/net/snmp"; }
+  rounds() { grep -c " ROUND " game/mm_ph_rounds.log 2>/dev/null || echo 0; }
+  r0=$(rounds); last=$(udp)
+  while sleep 5; do
+    kill -0 "$pid" 2>/dev/null || return 0
+    r=$(rounds)
+    if [ "$r" -gt "$r0" ]; then say "round end detected"; sleep 10; return 0; fi
+    cur=$(udp); now=$(date +%s)
+    if [ $(( (cur - last) / 5 )) -lt 2 ]; then
+      quiet=${quiet:-$now}
+      if [ $(( now - quiet )) -ge 120 ]; then say "server is empty"; return 0; fi
+    else
+      quiet=""
+    fi
+    last=$cur
+  done
+}
+
 wait_idle() {
   running || return 0
   say "waiting for round end or an empty server ..."
-  docker compose exec -T "$SVC" bfh-update wait-idle || true
+  if [ -z "${BFHCTL_HOST_WAIT:-}" ] && docker compose exec -T "$SVC" bfh-update --help 2>/dev/null | grep -q wait-idle; then
+    docker compose exec -T "$SVC" bfh-update wait-idle && return 0
+  elif host_wait_idle; then
+    return 0
+  fi
+  # never restart mid-round because the wait failed; --now skips the wait on purpose
+  say "ERROR: could not wait for round end - nothing changed. Use --now to do it immediately."
+  exit 1
 }
 
 # Re-run this script detached so it survives the SSH session ending.
 detach() {
   if [ -z "${BFHCTL_DETACHED:-}" ]; then
-    BFHCTL_DETACHED=1 nohup setsid "$0" "$@" >> "$LOG" 2>&1 < /dev/null &
+    BFHCTL_DETACHED=1 BFH_DIR="$(pwd)" nohup setsid "$SELF" "$@" >> "$LOG" 2>&1 < /dev/null &
     echo "Scheduled: '$*' runs at the next round end (or when the server is empty)."
     echo "Follow it with: tail -f $(pwd)/$LOG"
     exit 0
@@ -75,7 +109,7 @@ case "$cmd" in
   logs)
     docker compose logs -f --tail 50 ;;
   -h|--help|help)
-    sed -n '2,15p' "$0" ;;
+    sed -n '2,15p' "$SELF" ;;
   *)
     echo "unknown command: $cmd (see ./bfhctl help)" >&2; exit 2 ;;
 esac

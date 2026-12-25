@@ -18,8 +18,7 @@ Runs inside the container. The entrypoint calls it; you normally do not have to.
 Source of truth: the public Phoenix manifest (no login). It installs a complete server
 from scratch: Phoenix files from their CDN, the original EA base files from EA's patch
 archives (HTTP range request + LZMA). Every file is checked with sha256.
-Server-local settings (installOnce in the manifest, plus voip.con) are only installed when
-missing; if Phoenix changes them upstream, the new version is saved next to them as
+Server-local settings (installOnce in the manifest) are only installed when missing; if Phoenix changes them upstream, the new version is saved next to them as
 <name>.upstream.
 
 Settings (environment, see .env.example):
@@ -28,8 +27,8 @@ Settings (environment, see .env.example):
   UPDATE_MAX_WAIT    give up waiting for round end after N seconds and restart anyway
                      (default 0 = wait as long as it takes)
   CAMERA_FIX         1 = work around the exit 42 crash at round start (default 0)
-  DAILY_RESTART      restart the game once a day at this time, e.g. 05:00 (default: off),
-                     as soon as the server is empty
+  DAILY_RESTART      restart the game at these times, e.g. 05:00 or 05:00,17:00 (default:
+                     off), as soon as the server is empty
 """
 import datetime, hashlib, json, lzma, os, re, shutil, signal, sys, time, urllib.parse, urllib.request, zipfile
 
@@ -59,14 +58,14 @@ KEEP_BACKUPS = 2
 # empty server 0/s. Counted in the container's own network namespace (no host access needed).
 EMPTY_PPS = 2
 EMPTY_SECONDS = 120
+ROUND_END_GRACE = 10   # seconds after the ROUND line before stopping (stats still on their way)
 
-# Installed only when missing, never overwritten. The manifest marks these as installOnce;
-# voip.con is added because the entrypoint writes the voice port into it.
+# Installed only when missing, never overwritten (installOnce in the manifest; listed here
+# as well in case the flag ever disappears).
 PROTECTED = {p.lower() for p in (
     "mods/bfheroes/Settings/maplist.con",
     "mods/bfheroes/Settings/ServerSettings.con",
     "mods/bfheroes/Settings/modmanager.con",
-    "voip.con",
 )}
 
 # Exit 42 workaround suggested by the Phoenix team: comment out the four gameLogic camera
@@ -118,6 +117,32 @@ def fetch(url, dest=None, timeout=120, tries=3, headers=None):
                     shutil.copyfileobj(r, f, 1 << 20)
                 os.replace(tmp, dest)
                 return None
+        except Exception:
+            if attempt == tries:
+                raise
+            time.sleep(5 * attempt)
+
+
+def fetch_lzma_range(url, offset, length, dest, tries=3):
+    """Byte range of an EA patch archive, LZMA-decompressed while streaming to dest
+    (memory stays small even for the 400+ MB client archives)."""
+    for attempt in range(1, tries + 1):
+        try:
+            req = urllib.request.Request(url, headers={
+                "User-Agent": "bfh-update/3", "Range": f"bytes={offset}-{offset + length - 1}"})
+            got, tmp = 0, dest + ".part"
+            dec = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE)
+            with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    got += len(chunk)
+                    f.write(dec.decompress(chunk))
+            if got != length:
+                raise RuntimeError(f"range request returned {got} bytes, expected {length}")
+            os.replace(tmp, dest)
+            return
         except Exception:
             if attempt == tries:
                 raise
@@ -243,14 +268,7 @@ def download(m, e, dest):
         fetch(m["baseUrl"].rstrip("/") + "/" + urllib.parse.quote(rel), dest)
     else:
         url = f"{m['customCdnUrl'].rstrip('/')}/build_{m['buildId']}/{e['archive']}"
-        start, end = e["offset"], e["offset"] + e["length"] - 1
-        data = fetch(url, headers={"Range": f"bytes={start}-{end}"})
-        if len(data) != e["length"]:
-            raise RuntimeError(f"range request for {rel} returned {len(data)} bytes, expected {e['length']}")
-        tmp = dest + ".part"
-        with open(tmp, "wb") as f:
-            f.write(lzma.decompress(data, format=lzma.FORMAT_ALONE))
-        os.replace(tmp, dest)
+        fetch_lzma_range(url, e["offset"], e["length"], dest)
     if not file_ok(dest, e):   # plain HTTP for EA files - the checksum is the only guarantee
         raise RuntimeError(f"checksum mismatch for {rel} ({e['_src']})")
     if rel.lower() == EXE:
@@ -469,9 +487,12 @@ def udp_in():
 
 
 def rounds_logged():
+    """Rounds in mm_ph_rounds.log; a missing file (fresh install) counts as 0."""
     try:
         with open(ROUNDS_LOG, "rb") as f:
             return sum(1 for l in f if b" ROUND " in l)
+    except FileNotFoundError:
+        return 0
     except OSError:
         return None
 
@@ -487,9 +508,12 @@ def wait_for_round_end_or_empty(pid, empty_only=0):
             return False
         r = rounds_logged()
         now = time.time()
-        if rounds0 is not None and r is not None and r > rounds0:
+        if rounds0 is None:
+            rounds0 = r
+        elif r is not None and r > rounds0:
             if now - start >= empty_only:
-                log("round end detected")
+                log("round end detected, letting the end-of-round stats go out")
+                time.sleep(ROUND_END_GRACE)
                 return True
             rounds0 = r
         cur = udp_in()
@@ -530,18 +554,22 @@ def cmd_wait_idle():
 
 
 def next_daily(after):
-    """Timestamp of the next DAILY_RESTART time after `after`, or None if off/invalid."""
+    """Timestamp of the next DAILY_RESTART time after `after` (comma-separated HH:MM list,
+    e.g. "05:00,17:00"), or None if off/invalid."""
     if not DAILY_RESTART:
         return None
-    try:
-        hh, mm = (int(x) for x in DAILY_RESTART.split(":"))
-    except ValueError:
-        log(f"WARN: DAILY_RESTART={DAILY_RESTART!r} is not HH:MM - daily restart off")
-        return None
-    d = datetime.datetime.fromtimestamp(after).replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if d.timestamp() <= after:
-        d += datetime.timedelta(days=1)
-    return d.timestamp()
+    best = None
+    for t in DAILY_RESTART.replace(" ", "").split(","):
+        try:
+            hh, mm = (int(x) for x in t.split(":"))
+            d = datetime.datetime.fromtimestamp(after).replace(hour=hh, minute=mm, second=0, microsecond=0)
+        except ValueError:
+            log(f"WARN: DAILY_RESTART={DAILY_RESTART!r}: {t!r} is not HH:MM - daily restart off")
+            return None
+        if d.timestamp() <= after:
+            d += datetime.timedelta(days=1)
+        best = d.timestamp() if best is None else min(best, d.timestamp())
+    return best
 
 
 def stop_game(pid, why):

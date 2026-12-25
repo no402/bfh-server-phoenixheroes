@@ -6,7 +6,6 @@
 # Options (after "bash -s --"):
 #   --dir DIR          install directory              (default /opt/bfh-server)
 #   --port N           game port, UDP                 (default 18567)
-#   --voice N          voice port, UDP                (default 55125)
 #   --name NAME        container name                 (default bfh-server)
 #   --game-from PATH   copy existing game files from PATH (optional; otherwise the
 #                      server downloads the full game, ~2.4 GB, on first start)
@@ -21,10 +20,9 @@ set -euo pipefail
 REPO="no402/bfh-server-phoenixheroes"
 DIR=/opt/bfh-server
 PORT=18567
-VOICE=55125
 NAME=bfh-server
 GAME_FROM=""
-REF=v0.1.2          # set per release; the installer from a tag installs that tag
+REF=v0.1.3          # set per release; the installer from a tag installs that tag
 NOW=0
 START=1
 SRC="${BFH_SRC:-}"          # local source directory instead of GitHub (for testing)
@@ -33,7 +31,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --dir) DIR=$2; shift 2 ;;
     --port) PORT=$2; shift 2 ;;
-    --voice) VOICE=$2; shift 2 ;;
+    --voice) echo "note: --voice is no longer needed (voice chat uses the game port)" >&2; shift 2 ;;
     --name) NAME=$2; shift 2 ;;
     --game-from) GAME_FROM=$2; shift 2 ;;
     --ref) REF=$2; shift 2 ;;
@@ -78,10 +76,9 @@ if [ ! -f "$DIR/.env" ]; then
   # values go through the environment, not the command line (not visible in ps)
   tz=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo UTC)
   ( umask 077
-    K="$key" P="$PORT" V="$VOICE" N="$NAME" Z="${tz:-UTC}" awk '
+    K="$key" P="$PORT" N="$NAME" Z="${tz:-UTC}" awk '
       /^SERVER_KEY=/     { print "SERVER_KEY=" ENVIRON["K"]; next }
       /^GAME_PORT=/      { print "GAME_PORT=" ENVIRON["P"]; next }
-      /^VOICE_PORT=/     { print "VOICE_PORT=" ENVIRON["V"]; next }
       /^CONTAINER_NAME=/ { print "CONTAINER_NAME=" ENVIRON["N"]; next }
       /^TZ=/             { print "TZ=" ENVIRON["Z"]; next }
       { print }' "$DIR/.env.example" > "$DIR/.env" )
@@ -134,5 +131,5 @@ Done. Useful commands (in $DIR):
   ./bfhctl restart                restart at the next round end (--now: right away)
   nano .env && ./bfhctl apply     change settings, active at the next round end
 
-Open UDP $PORT and $VOICE in your firewall.
+Open UDP $PORT in your firewall.
 EOF
