@@ -23,7 +23,10 @@ cd "${BFH_DIR:-$(dirname "$SELF")}"
 LOG=bfhctl.log
 SVC=bfh
 
-say() { echo "[$(date '+%F %T')] $*"; }
+# Every line names its server: with several servers on one host each has its own
+# bfhctl.log in its own directory, and the name makes copied/merged logs unambiguous.
+NAME=$(sed -n 's/^CONTAINER_NAME=//p' .env | tail -1 | tr -d '"'); NAME=${NAME:-bfh-server}
+say() { echo "[$(date '+%F %T')] [$NAME] $*"; }
 container() { docker compose ps -q "$SVC" 2>/dev/null; }
 running() { [ -n "$(container)" ] && [ "$(docker inspect -f '{{.State.Running}}' "$(container)")" = true ]; }
 

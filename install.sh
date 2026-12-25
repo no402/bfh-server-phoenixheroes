@@ -188,5 +188,6 @@ Done. Useful commands (in $DIR):
   sudo ./bfhctl upgrade           newest release of this package, active at the next round end
   nano .env && ./bfhctl apply     change settings, active at the next round end
 
-Open UDP $PORT in your firewall.
 EOF
+# Only a new server needs the firewall hint; an upgrade keeps the port it already has.
+[ "$UPGRADE" = 1 ] || echo "Open UDP $PORT in your firewall (voice chat uses it too)."
