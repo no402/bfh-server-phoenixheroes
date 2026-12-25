@@ -4,8 +4,9 @@
 #  1. install / update the game from the Phoenix manifest (AUTO_UPDATE=1)
 #  2. write ports from .env into ServerSettings.con / voip.con
 #  3. start BFHeroes.exe under Wine, plus the update watcher in the background
-#  4. watcher found an update -> it waits for round end (or an empty server),
-#     stops the game, and we loop back to 1 without leaving the container.
+#  4. watcher found an update (or the daily restart is due) -> it waits for round end
+#     or an empty server, stops the game, and we loop back to 1 without leaving the
+#     container.
 #
 # Any other exit of the game ends the container with the game's exit code, so Docker
 # restarts it (restart: unless-stopped) and "docker events" shows it as a crash.
@@ -99,7 +100,7 @@ while [ "$stopping" = "0" ]; do
       +sessionId "$SERVER_KEY" > >(tee -a "$WINE_LOG") 2>&1 &
   child=$!
 
-  if [ "$AUTO_UPDATE" = "1" ]; then
+  if [ "$AUTO_UPDATE" = "1" ] || [ -n "${DAILY_RESTART:-}" ]; then
     bfh-update watch --pid "$child" &
     watcher=$!
   fi
@@ -114,7 +115,7 @@ while [ "$stopping" = "0" ]; do
   wineserver -k 2>/dev/null || true
 
   if [ "$stopping" = "0" ] && [ -f "$STATE_DIR/restart-requested" ]; then
-    log "Server stopped for update (uptime $(( (SECONDS - start) / 60 )) min), restarting ..."
+    log "Server stopped for update or daily restart (uptime $(( (SECONDS - start) / 60 )) min), restarting ..."
     continue
   fi
   # This line format is stable; external tools may parse it.

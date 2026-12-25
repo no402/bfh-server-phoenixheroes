@@ -8,7 +8,8 @@ Runs inside the container. The entrypoint calls it; you normally do not have to.
   bfh-update apply             download + install changed files (server must be stopped)
   bfh-update watch --pid PID   background watcher: on a new revision, download it, wait for
                                round end or an empty server, then stop the game (PID) so the
-                               entrypoint restarts it with the new files
+                               entrypoint restarts it with the new files; also does the
+                               daily restart (DAILY_RESTART)
   bfh-update cameras           apply CAMERA_FIX (1 = turn off the round cameras, 0 = original)
   bfh-update rollback          put back the files replaced by the last update (server stopped)
   bfh-update wait-idle         block until the round ends or the server is empty
@@ -27,6 +28,8 @@ Settings (environment, see .env.example):
   UPDATE_MAX_WAIT    give up waiting for round end after N seconds and restart anyway
                      (default 0 = wait as long as it takes)
   CAMERA_FIX         1 = work around the exit 42 crash at round start (default 0)
+  DAILY_RESTART      restart the game once a day at this time, e.g. 05:00 (default: off),
+                     as soon as the server is empty
 """
 import datetime, hashlib, json, lzma, os, re, shutil, signal, sys, time, urllib.parse, urllib.request, zipfile
 
@@ -43,6 +46,13 @@ MANIFEST_URL = os.environ.get("MANIFEST_URL", "https://cdn.phoenixnetwork.net/ga
 UPDATE_INTERVAL = int(os.environ.get("UPDATE_INTERVAL", "3600"))
 UPDATE_MAX_WAIT = int(os.environ.get("UPDATE_MAX_WAIT", "0"))
 CAMERA_FIX = os.environ.get("CAMERA_FIX", "0") == "1"
+AUTO_UPDATE = os.environ.get("AUTO_UPDATE", "1") == "1"
+# Daily restart of the game, e.g. "05:00" in the time zone TZ; empty = off. From that time
+# on it waits for an empty server; if nobody leaves within DAILY_RESTART_WINDOW seconds it
+# restarts at the next round end instead. Skipped if the game started less than 6 h before.
+DAILY_RESTART = os.environ.get("DAILY_RESTART", "").strip()
+DAILY_RESTART_WINDOW = int(os.environ.get("DAILY_RESTART_WINDOW", "7200"))
+DAILY_MIN_UPTIME = int(os.environ.get("DAILY_MIN_UPTIME", str(6 * 3600)))   # mainly for tests
 KEEP_BACKUPS = 2
 
 # No player sends packets -> the server is empty. Measured: one player ~30 UDP packets/s,
@@ -466,7 +476,9 @@ def rounds_logged():
         return None
 
 
-def wait_for_round_end_or_empty(pid):
+def wait_for_round_end_or_empty(pid, empty_only=0):
+    """True at round end or once the server is empty. With empty_only=N, a round end only
+    counts after N seconds (the first N seconds wait for an empty server only)."""
     start, rounds0 = time.time(), rounds_logged()
     quiet_since, last_udp, last_t = None, udp_in(), time.time()
     while True:
@@ -474,10 +486,13 @@ def wait_for_round_end_or_empty(pid):
         if not os.path.exists(f"/proc/{pid}"):
             return False
         r = rounds_logged()
+        now = time.time()
         if rounds0 is not None and r is not None and r > rounds0:
-            log("round end detected")
-            return True
-        now, cur = time.time(), udp_in()
+            if now - start >= empty_only:
+                log("round end detected")
+                return True
+            rounds0 = r
+        cur = udp_in()
         pps = (cur - last_udp) / max(now - last_t, 1)
         last_udp, last_t = cur, now
         if pps < EMPTY_PPS:
@@ -487,7 +502,7 @@ def wait_for_round_end_or_empty(pid):
                 return True
         else:
             quiet_since = None
-        if UPDATE_MAX_WAIT and now - start > UPDATE_MAX_WAIT:
+        if UPDATE_MAX_WAIT and now - start > max(UPDATE_MAX_WAIT, empty_only):
             log(f"no round end within {UPDATE_MAX_WAIT} s, restarting anyway")
             return True
 
@@ -514,30 +529,73 @@ def cmd_wait_idle():
     return 0
 
 
+def next_daily(after):
+    """Timestamp of the next DAILY_RESTART time after `after`, or None if off/invalid."""
+    if not DAILY_RESTART:
+        return None
+    try:
+        hh, mm = (int(x) for x in DAILY_RESTART.split(":"))
+    except ValueError:
+        log(f"WARN: DAILY_RESTART={DAILY_RESTART!r} is not HH:MM - daily restart off")
+        return None
+    d = datetime.datetime.fromtimestamp(after).replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if d.timestamp() <= after:
+        d += datetime.timedelta(days=1)
+    return d.timestamp()
+
+
+def stop_game(pid, why):
+    open(RESTART_FLAG, "w").close()
+    log(f"stopping the game ({why})")
+    os.kill(pid, signal.SIGTERM)
+
+
+def update_ready(pid):
+    """Check the manifest; download a new revision. True if one is staged."""
+    m = manifest()
+    st = load_state()
+    if m.get("revision") == st.get("installed_revision") or st.get("rolled_back_from") == m.get("revision"):
+        return False
+    todo, upstream = plan(m, st)
+    if not (todo or upstream):
+        st["installed_revision"] = m.get("revision")
+        save_state(st)
+        return False
+    log(f"revision {m.get('revision')} available ({len(todo)} files), downloading ...")
+    stage(m, todo + upstream)
+    return True
+
+
 def cmd_watch(pid):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    time.sleep(min(300, UPDATE_INTERVAL))
+    started = time.time()
+    next_check = started + min(300, UPDATE_INTERVAL) if AUTO_UPDATE else None
+    daily = next_daily(started)
+    if daily:
+        log(f"daily restart at {DAILY_RESTART} {os.environ.get('TZ', 'UTC')} "
+            f"(next {time.strftime('%Y-%m-%d %H:%M %Z', time.localtime(daily))})")
     while os.path.exists(f"/proc/{pid}"):
-        try:
-            m = manifest()
-            st = load_state()
-            if m.get("revision") != st.get("installed_revision") and st.get("rolled_back_from") != m.get("revision"):
-                todo, upstream = plan(m, st)
-                if todo or upstream:
-                    log(f"revision {m.get('revision')} available ({len(todo)} files), downloading ...")
-                    stage(m, todo + upstream)
+        now = time.time()
+        if next_check and now >= next_check:
+            next_check = now + UPDATE_INTERVAL
+            try:
+                if update_ready(pid):
                     log("downloaded; waiting for round end or an empty server")
                     if wait_for_round_end_or_empty(pid):
-                        open(RESTART_FLAG, "w").close()
-                        log("stopping the game to install the update")
-                        os.kill(pid, signal.SIGTERM)
-                        return 0
+                        stop_game(pid, "install the update")
                     return 0
-                st["installed_revision"] = m.get("revision")
-                save_state(st)
-        except Exception as ex:
-            log(f"WARN: update check failed ({type(ex).__name__}: {ex})")
-        time.sleep(UPDATE_INTERVAL)
+            except Exception as ex:
+                log(f"WARN: update check failed ({type(ex).__name__}: {ex})")
+        if daily and now >= daily:
+            if now - started < DAILY_MIN_UPTIME:
+                log("daily restart skipped: the game started less than 6 h ago")
+            else:
+                log("daily restart due, waiting for an empty server")
+                if wait_for_round_end_or_empty(pid, empty_only=DAILY_RESTART_WINDOW):
+                    stop_game(pid, "daily restart")
+                return 0
+            daily = next_daily(now)
+        time.sleep(30)
     return 0
 
 

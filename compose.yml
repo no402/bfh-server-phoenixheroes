@@ -22,7 +22,6 @@ services:
     volumes:
       - ./game:/game:rw                     # game files, settings, logs
       - wineprefix:/data:rw                 # Wine prefix, created on first start
-      - /etc/localtime:/etc/localtime:ro    # log timestamps in host time
 
     ports:
       - "${BIND_IP:-0.0.0.0}:${GAME_PORT:-18567}:${GAME_PORT:-18567}/udp"
@@ -36,6 +35,9 @@ services:
       UPDATE_INTERVAL: ${UPDATE_INTERVAL:-3600}
       UPDATE_MAX_WAIT: ${UPDATE_MAX_WAIT:-0}
       CAMERA_FIX: ${CAMERA_FIX:-0}
+      TZ: ${TZ:-UTC}                         # time zone for DAILY_RESTART and log timestamps
+      DAILY_RESTART: ${DAILY_RESTART:-}
+      DAILY_RESTART_WINDOW: ${DAILY_RESTART_WINDOW:-7200}
       PN_RELAUNCH: "1"                      # tells the backend that the server comes back after a stop
       LANG_CODE: ${LANG_CODE:-en}
       MAGMA_HOST: ${MAGMA_HOST:-phoenixheroes.net}
