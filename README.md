@@ -18,7 +18,7 @@ One install command, one settings file.
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/no402/bfh-server-phoenixheroes/v0.1.4/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/no402/bfh-server-phoenixheroes/v0.1.5/install.sh | sudo bash
 ```
 
 The script asks for your server key (input hidden), writes `/opt/bfh-server/.env` and
@@ -35,7 +35,7 @@ curl -fsSL .../install.sh | sudo bash -s -- --dir /opt/bfh-server-2 --port 18568
 | `--port` | `18567` | game port (UDP) |
 | `--name` | `bfh-server` | container name |
 | `--game-from PATH` | | copy existing game files instead of downloading |
-| `--ref` | `v0.1.4` | tag or branch |
+| `--ref` | `v0.1.5` | tag or branch |
 | `--now` | | on upgrade: switch right away instead of at round end |
 
 Open the game port (UDP) in your firewall - voice chat uses it too - for example:
