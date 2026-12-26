@@ -110,7 +110,8 @@ console.
 | `BIND_IP` | all | listen on one address only |
 | `CAMERA_FIX` | `0` | workaround for the occasional "exit 42" crash after a round |
 | `CPUS` / `MEM_LIMIT` | `2.0` / `1536m` | resources per server |
-| `WINEDEBUG` | `-all` | Wine debug output in `wine.log`; `err+all,+seh` to analyse crashes |
+| `WINEDEBUG` | `-all` | Wine output in `wine.log`: `-all` off, `err+all` errors only, `err+all,+seh` crash details |
+| `WINE_LOG_MAX_MB` / `WINE_LOG_KEEP` | `50` / `3` | `wine.log` is rotated at this size, this many old files kept |
 | `GAME_OUTPUT_TO_DOCKER_LOGS` | `0` | also show the game output in `docker compose logs` |
 
 All settings with explanations: [`.env.example`](.env.example).

@@ -20,6 +20,7 @@ STATE_DIR="$GAME_DIR/.bfh-update"
 WINE_LOG_DIR="$GAME_DIR/Logs/wine"
 WINE_LOG="$WINE_LOG_DIR/wine.log"
 WINE_LOG_MAX_MB=${WINE_LOG_MAX_MB:-50}
+WINE_LOG_KEEP=${WINE_LOG_KEEP:-3}
 GAME_PORT=${GAME_PORT:-18567}
 AUTO_UPDATE=${AUTO_UPDATE:-1}
 
@@ -76,31 +77,35 @@ fi
 # Everything Wine and the game print goes to wine.log, each line with a timestamp. The
 # Docker log only shows this script and the updater, unless GAME_OUTPUT_TO_DOCKER_LOGS=1.
 # NtGetContextThread traces (WINEDEBUG +seh) are dropped: thousands per hour, no value.
+# Rotation while the game runs: at WINE_LOG_MAX_MB the log becomes wine.log.1 (older ones
+# move up to .WINE_LOG_KEEP), so the logs never take more than MAX_MB x (KEEP + 1).
 game_output() {
-  WINE_LOG="$WINE_LOG" python3 -u -c '
+  WINE_LOG="$WINE_LOG" WINE_LOG_MAX_MB="$WINE_LOG_MAX_MB" WINE_LOG_KEEP="$WINE_LOG_KEEP" python3 -u -c '
 import os, sys, time
-log = open(os.environ["WINE_LOG"], "ab")
+path = os.environ["WINE_LOG"]
+limit = int(os.environ["WINE_LOG_MAX_MB"]) * 1024 * 1024
+keep = max(1, int(os.environ["WINE_LOG_KEEP"]))
 echo = os.environ.get("GAME_OUTPUT_TO_DOCKER_LOGS", "0") == "1"
+def rotate():
+    for i in range(keep - 1, 0, -1):
+        if os.path.exists(f"{path}.{i}"):
+            os.replace(f"{path}.{i}", f"{path}.{i + 1}")
+    os.replace(path, f"{path}.1")
+log = open(path, "ab")
 for line in sys.stdin.buffer:
     if b"trace:seh:NtGetContextThread" in line:
         continue
     line = time.strftime("[%Y-%m-%d %H:%M:%S] ").encode() + line
+    if log.tell() + len(line) > limit:
+        log.close(); rotate(); log = open(path, "ab")
     log.write(line); log.flush()
     if echo:
         sys.stdout.buffer.write(line); sys.stdout.flush()
 '
 }
 
-# --- keep wine.log bounded ---------------------------------------------------------
-rotate_log() {
-  if [ -f "$WINE_LOG" ] && [ "$(stat -c %s "$WINE_LOG")" -gt $((WINE_LOG_MAX_MB * 1024 * 1024)) ]; then
-    mv -f "$WINE_LOG" "$WINE_LOG.1"
-  fi
-}
-
 cd "$GAME_DIR"
 while [ "$stopping" = "0" ]; do
-  rotate_log
   rm -f "$STATE_DIR/restart-requested"
 
   if [ "$AUTO_UPDATE" = "1" ]; then

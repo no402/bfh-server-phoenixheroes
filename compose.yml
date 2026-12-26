@@ -47,6 +47,8 @@ services:
       MAGMA_HOST: ${MAGMA_HOST:-phoenixheroes.net}
       WINEDEBUG: ${WINEDEBUG:--all}
       GAME_OUTPUT_TO_DOCKER_LOGS: ${GAME_OUTPUT_TO_DOCKER_LOGS:-0}
+      WINE_LOG_MAX_MB: ${WINE_LOG_MAX_MB:-50}
+      WINE_LOG_KEEP: ${WINE_LOG_KEEP:-3}
 
     # The engine is single-threaded: about one core per server, ~450 MB RAM.
     cpus: ${CPUS:-2.0}
