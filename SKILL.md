@@ -51,7 +51,8 @@ Map edits there are written to `game/mods/bfheroes/Settings/maplist.con` - back 
 3. Redact the server key, then hand the excerpt to the user for the Phoenix team.
 4. `.env`: `WINEDEBUG=-all`, then `sudo ./bfhctl apply`.
 
-Exit 42 right after a round end is a known game crash; `CAMERA_FIX=1` is the workaround.
+Exit 42 right after a round end is a known game crash with an unknown cause. `CAMERA_FIX=1` is a
+possible workaround (no exit 42 since it was turned on on one server, but not proven).
 Docker restarts the server automatically after any crash.
 
 ## When an upgrade failed

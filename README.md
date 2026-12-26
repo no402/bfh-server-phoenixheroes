@@ -111,7 +111,7 @@ console.
 | `DAILY_RESTART` | `05:00` | daily restart when the server is empty; several: `05:00,17:00`; empty = off |
 | `TZ` | host zone | time zone for `DAILY_RESTART` and all log timestamps |
 | `BIND_IP` | all | listen on one address only |
-| `CAMERA_FIX` | `0` | workaround for the occasional "exit 42" crash after a round |
+| `CAMERA_FIX` | `0` | possible workaround for the occasional "exit 42" crash after a round (turns off the round cameras; cause still unknown) |
 | `CPUS` / `MEM_LIMIT` | `2.0` / `1536m` | resources per server |
 | `WINEDEBUG` | `-all` | Wine output in `logs/game.log`: `-all` off, `err+all` errors only, `err+all,+seh` crash details |
 | `LOG_MAX_MB` / `LOG_KEEP` | `50` / `3` | every file in `logs/` is rotated at this size, this many old files kept |
@@ -236,7 +236,7 @@ Nothing of the game is stored in this repository or in the image.
 
 ## Credits
 
-Built and run by no402 ("[DE] no402" servers). The exit 42 camera workaround, the exe
+Built and run by no402 ("[DE] no402" servers). The exit 42 camera idea (a possible workaround), the exe
 patcher and the install rules for the EA base files come from the Phoenix Heroes team.
 Battlefield Heroes is a trademark of Electronic Arts; Phoenix Heroes is a community
 project. This repository contains no game files.
