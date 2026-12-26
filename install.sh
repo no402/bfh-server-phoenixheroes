@@ -89,7 +89,14 @@ for f in $FILES; do [ -f "$tmp/$f" ] || die "download incomplete ($f missing) - 
 # build fails, nothing has changed. What gets replaced is kept: the files in .previous/,
 # the image of the running server as <image>-previous. bfhctl switches back to both if the
 # new version does not become healthy (.previous/pending).
+if [ "$UPGRADE" = 1 ]; then              # not while bfhctl switches or checks the server
+  exec 9> "$DIR/.bfhctl.lock"
+  flock -w 10 9 || die "the server is being switched or checked right now - nothing changed, try again when that is done (tail -f $DIR/bfhctl.log)"
+fi
 if [ "$UPGRADE" = 1 ] && [ "$START" = 1 ]; then
+  # An earlier upgrade still waits for its round end: .previous/ and the -previous image
+  # already hold what is running, the files in $DIR were never tried. Keep both.
+  waiting=0; [ ! -f "$DIR/.previous/pending" ] || waiting=1
   img=$(cd "$DIR" && docker compose config --images bfh 2>/dev/null | head -1)
   img=${img:-bfh-phoenix-server:latest}
   c=$(cd "$DIR" && docker compose ps -q bfh 2>/dev/null || true)
@@ -98,25 +105,27 @@ if [ "$UPGRADE" = 1 ] && [ "$START" = 1 ]; then
   # Tag the current image first: once the build moves the tag, the old image may no longer
   # be addressable (containerd image store).
   prev=""
-  if [ -n "$old_id" ]; then docker tag "$old_id" "$img-previous" && prev="$img-previous"; fi
+  if [ -n "$old_id" ] && [ "$waiting" = 0 ]; then docker tag "$old_id" "$img-previous" && prev="$img-previous"; fi
   say "Building the new image ($img) ..."
   docker build --quiet -t "$img" "$tmp" >/dev/null \
     || die "image build failed - nothing changed, the server keeps running as before"
   BUILT=1
-  rm -rf "$DIR/.previous"; mkdir -p "$DIR/.previous"; chmod 700 "$DIR/.previous"
-  for f in $FILES patch_ea_exe.py .version .env; do [ -f "$DIR/$f" ] && (cd "$DIR" && cp -p --parents "$f" .previous/); done
-  if [ -n "$prev" ]; then echo "$prev" > "$DIR/.previous/image"
-  else say "note: the current image could not be kept - an automatic rollback restores the files only"; fi
-  touch "$DIR/.previous/pending"
+  if [ "$waiting" = 0 ]; then
+    rm -rf "$DIR/.previous"; mkdir -p "$DIR/.previous"; chmod 700 "$DIR/.previous"
+    for f in $FILES patch_ea_exe.py .version .env; do [ -f "$DIR/$f" ] && (cd "$DIR" && cp -p --parents "$f" .previous/); done
+    if [ -n "$prev" ]; then echo "$prev" > "$DIR/.previous/image"
+    else say "note: the current image could not be kept - an automatic rollback restores the files only"; fi
+    touch "$DIR/.previous/pending"
+  fi
 fi
 
 for f in $FILES; do
   install -D -m 0644 "$tmp/$f" "$DIR/$f"
 done
-# layout since v0.1.9: the exe patcher lives in patches/, logs in logs/
+# layout since v0.1.9: the exe patcher lives in patches/, the container's logs in logs/
+# (bfhctl.log stays outside: root writes it, and the container can change what is in logs/)
 rm -f "$DIR/patch_ea_exe.py"
 mkdir -p "$DIR/logs"; chown 10001:10001 "$DIR/logs"
-[ ! -f "$DIR/bfhctl.log" ] || mv "$DIR/bfhctl.log" "$DIR/logs/bfhctl.log"
 chmod 0755 "$DIR/entrypoint.sh" "$DIR/bfh-update.py" "$DIR/bfhctl"
 echo "${REF:-local}" > "$DIR/.version"          # read by "bfhctl upgrade"
 
@@ -169,6 +178,7 @@ chown -R 10001:10001 "$DIR/game"
 [ "$START" = 1 ] || { say "Prepared. Start with: cd $DIR && docker compose up -d --build"; exit 0; }
 
 # --- start --------------------------------------------------------------------------
+exec 9>&-                                # bfhctl takes the lock itself
 # A running server is never restarted in the middle of a round: the new image is built
 # now and bfhctl activates it at the next round end (or when the server is empty).
 if [ "$BUILT" = 0 ]; then
@@ -186,11 +196,11 @@ fi
 cat <<EOF
 
 Done. Useful commands (in $DIR):
-  ./bfhctl status                 container, revision, player traffic
-  ./bfhctl logs                   server output
-  ./bfhctl restart                restart at the next round end (--now: right away)
+  sudo ./bfhctl status            container, revision, player traffic
+  sudo ./bfhctl logs              server output
+  sudo ./bfhctl restart           restart at the next round end (--now: right away)
   sudo ./bfhctl upgrade           newest release of this package, active at the next round end
-  nano .env && ./bfhctl apply     change settings, active at the next round end
+  sudo nano .env, then sudo ./bfhctl apply   change settings, active at the next round end
 
 EOF
 # Only a new server needs the firewall hint; an upgrade keeps the port it already has.

@@ -37,7 +37,7 @@ curl -fsSL https://github.com/no402/bfh-server-phoenixheroes/releases/latest/dow
 ```
 
 The installer asks for your server key (input hidden), writes `/opt/bfh-server/.env` and
-starts the server. The first start downloads the game (~2.4 GB): `docker compose logs -f`.
+starts the server. The first start downloads the game (~2.4 GB): `sudo ./bfhctl logs`.
 
 Open the game port in your firewall (voice chat uses it too), e.g.
 `sudo ufw allow 18567/udp`. With plain iptables/nftables the rule belongs in the
@@ -68,7 +68,7 @@ curl -fsSL https://github.com/no402/bfh-server-phoenixheroes/releases/latest/dow
 Container managers (Dockhand, What's Up Docker, Watchtower) are told to leave the
 container alone - the image is built locally and an automatic recreate would end the round.
 
-Since v0.1.5 `sudo ./bfhctl upgrade` does the same, `./bfhctl upgrade --check` only shows
+Since v0.1.5 `sudo ./bfhctl upgrade` does the same, `sudo ./bfhctl upgrade --check` only shows
 the installed and the latest release. Watch the repository (Watch -> Custom -> Releases) to
 hear about new ones.
 
@@ -79,20 +79,23 @@ What an upgrade does:
 3. Replaces only the package files. `.env` (new settings are appended), `compose.override.yml`
    and `game/` are kept.
 4. Switches at the next round end, then waits until the server is healthy. If it is not,
-   it goes back to the previous version automatically (`logs/bfhctl.log` says so).
+   it goes back to the previous version automatically (`bfhctl.log` says so).
 
 ## Everyday use
 
-Run `bfhctl` in the install directory. Everything that would drop players waits for the
+Run `bfhctl` in the install directory, with `sudo`: every command reads `.env`, which only root
+may read because it holds the server key. Everything that would drop players waits for the
 round end or an empty server (`--now` skips the wait) and runs detached, so you can close
-the SSH session; progress goes to `logs/bfhctl.log`.
+the SSH session; progress goes to `bfhctl.log`.
+One command waits at a time: a newer one replaces it.
 
 ```sh
-./bfhctl status              # container, revision, player traffic
-./bfhctl logs                # server output
-./bfhctl restart             # restart at the next round end
-./bfhctl stop / start        # stop at the next round end / start
-nano .env && ./bfhctl apply  # change settings, active at the next round end
+sudo ./bfhctl status         # container, revision, player traffic
+sudo ./bfhctl logs           # server output
+sudo ./bfhctl restart        # restart at the next round end
+sudo ./bfhctl stop           # stop at the next round end
+sudo ./bfhctl start          # start
+sudo nano .env && sudo ./bfhctl apply   # change settings, active at the next round end
 sudo ./bfhctl upgrade        # newest release of this package
 ```
 
@@ -149,14 +152,14 @@ Settings that the package knows about (port, time zone, restarts, ...) belong in
 
 ## Common tasks
 
-Logs are in `logs/` in the install directory, one file per source, each rotated at
+Logs are in the install directory, one file per source. Those in `logs/` are rotated at
 `LOG_MAX_MB` (50 MB, `LOG_KEEP` = 3 old files kept):
 
 | File | Content |
 |---|---|
 | `logs/server.log` | start, game updates, restarts, exit codes (= `docker compose logs`) |
 | `logs/game.log` | everything Wine and the game print, timestamped |
-| `logs/bfhctl.log` | scheduled restarts, applies, upgrades and their health checks |
+| `bfhctl.log` | scheduled restarts, applies, upgrades and their health checks |
 
 The game's own logs (rounds, modmanager, backend) stay in `game/`.
 
@@ -165,26 +168,26 @@ All commands in the install directory (`cd /opt/bfh-server`).
 
 | Task | Command |
 |---|---|
-| Is it running, which revision? | `./bfhctl status` |
+| Is it running, which revision? | `sudo ./bfhctl status` |
 | What did the server do? | `tail -f logs/server.log` (start, updates, restarts - same as `docker compose logs`) |
 | What did the game print? | `tail -f logs/game.log` |
-| What did bfhctl do? | `tail -f logs/bfhctl.log` (scheduled restarts, applies, upgrades) |
-| Change a setting | `nano .env && ./bfhctl apply` |
-| Restart | `./bfhctl restart` (round end) / `./bfhctl restart --now` |
+| What did bfhctl do? | `tail -f bfhctl.log` (scheduled restarts, applies, upgrades) |
+| Change a setting | `sudo nano .env && sudo ./bfhctl apply` |
+| Restart | `sudo ./bfhctl restart` (round end) / `sudo ./bfhctl restart --now` |
 | Upgrade this package | `sudo ./bfhctl upgrade` |
-| Back up your settings | `tar czf ~/bfh-settings.tgz .env compose.override.yml game/mods/bfheroes/Settings/*.con` |
+| Back up your settings | `sudo sh -c 'umask 077; tar czf /root/bfh-settings.tgz .env compose.override.yml game/mods/bfheroes/Settings/*.con'` (it holds your server key: keep it private) |
 
 **Capture a crash for the Phoenix team**
 
-1. In `.env` set `WINEDEBUG=err+all,+seh`, then `./bfhctl apply` (active at the next round
+1. In `.env` set `WINEDEBUG=err+all,+seh`, then `sudo ./bfhctl apply` (active at the next round
    end). Wine now writes exception codes and addresses to `logs/game.log`.
 2. Wait for the crash. Docker restarts the server by itself; the exit code is in
-   `docker compose logs` ("Server exited, exit code ...").
+   `logs/server.log` ("Server exited, exit code ...").
 3. Send the end of the log before the crash:
    `grep -n "exit code" logs/game.log | tail -1`, then the ~300 lines before
    that line number. The log can contain your server key - search for it and remove it
    before sharing.
-4. Set `WINEDEBUG=-all` again and `./bfhctl apply`.
+4. Set `WINEDEBUG=-all` again and `sudo ./bfhctl apply`.
 
 To see the game output in `docker compose logs` as well, set `GAME_OUTPUT_TO_DOCKER_LOGS=1`.
 
@@ -201,7 +204,7 @@ To see the game output in `docker compose logs` as well, set `GAME_OUTPUT_TO_DOC
   `pn_bfh.dll` (`patches/patch_ea_exe.py`, from the Phoenix team) - byte for byte the launcher's file.
 - **Changed settings files from Phoenix** are saved as `<name>.upstream` next to yours.
 - **Undo the last game update:** set `AUTO_UPDATE=0`, then
-  `./bfhctl stop --now && docker compose run --rm bfh bfh-update rollback && ./bfhctl start`.
+  `sudo ./bfhctl stop --now && sudo docker compose run --rm bfh bfh-update rollback && sudo ./bfhctl start`.
 - **Logs:** the game's own logs (rounds, modmanager, backend) are in
   `game/mods/bfheroes/Logs/` and `game/modmanager.log`.
 - **The website's Restart button** works because Docker restarts the server after it exits
