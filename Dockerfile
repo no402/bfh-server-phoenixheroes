@@ -32,7 +32,7 @@ RUN useradd -m -u 10001 -s /usr/sbin/nologin bfh && \
 
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --chmod=0755 bfh-update.py /usr/local/bin/bfh-update
-COPY --chmod=0644 patch_ea_exe.py /usr/local/bin/patch_ea_exe.py
+COPY --chmod=0644 patches/patch_ea_exe.py /usr/local/bin/patch_ea_exe.py
 
 USER bfh
 WORKDIR /game

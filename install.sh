@@ -71,7 +71,7 @@ if [ -z "$REF" ] && [ -z "$SRC" ]; then
 fi
 
 # --- fetch the package --------------------------------------------------------------
-FILES="Dockerfile .dockerignore entrypoint.sh bfh-update.py patch_ea_exe.py compose.yml .env.example README.md bfhctl"
+FILES="Dockerfile .dockerignore entrypoint.sh bfh-update.py patches/patch_ea_exe.py compose.yml .env.example README.md SKILL.md bfhctl"
 UPGRADE=0; [ -f "$DIR/compose.yml" ] && [ -f "$DIR/.env" ] && UPGRADE=1
 BUILT=0
 say "Installing $REF into $DIR"
@@ -104,15 +104,19 @@ if [ "$UPGRADE" = 1 ] && [ "$START" = 1 ]; then
     || die "image build failed - nothing changed, the server keeps running as before"
   BUILT=1
   rm -rf "$DIR/.previous"; mkdir -p "$DIR/.previous"; chmod 700 "$DIR/.previous"
-  for f in $FILES .version .env; do [ -f "$DIR/$f" ] && cp -p "$DIR/$f" "$DIR/.previous/"; done
+  for f in $FILES patch_ea_exe.py .version .env; do [ -f "$DIR/$f" ] && (cd "$DIR" && cp -p --parents "$f" .previous/); done
   if [ -n "$prev" ]; then echo "$prev" > "$DIR/.previous/image"
   else say "note: the current image could not be kept - an automatic rollback restores the files only"; fi
   touch "$DIR/.previous/pending"
 fi
 
 for f in $FILES; do
-  install -m 0644 "$tmp/$f" "$DIR/$f"
+  install -D -m 0644 "$tmp/$f" "$DIR/$f"
 done
+# layout since v0.1.9: the exe patcher lives in patches/, logs in logs/
+rm -f "$DIR/patch_ea_exe.py"
+mkdir -p "$DIR/logs"; chown 10001:10001 "$DIR/logs"
+[ ! -f "$DIR/bfhctl.log" ] || mv "$DIR/bfhctl.log" "$DIR/logs/bfhctl.log"
 chmod 0755 "$DIR/entrypoint.sh" "$DIR/bfh-update.py" "$DIR/bfhctl"
 echo "${REF:-local}" > "$DIR/.version"          # read by "bfhctl upgrade"
 

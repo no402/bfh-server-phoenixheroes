@@ -17,9 +17,15 @@ if [ $# -gt 0 ]; then exec "$@"; fi
 
 GAME_DIR=/game
 STATE_DIR="$GAME_DIR/.bfh-update"
-WINE_LOG_DIR="$GAME_DIR/Logs/wine"
-WINE_LOG="$WINE_LOG_DIR/wine.log"
-WINE_LOG_MAX_MB=${WINE_LOG_MAX_MB:-50}
+# Logs live in /logs (= logs/ in the install directory), one file per source:
+#   server.log  this script and the updater - the same as "docker compose logs"
+#   game.log    everything Wine and the game print
+# (bfhctl on the host writes logs/bfhctl.log.) The game's own logs stay in game/.
+LOG_DIR=/logs
+[ -d "$LOG_DIR" ] && [ -w "$LOG_DIR" ] || LOG_DIR="$GAME_DIR/Logs"
+LOG_MAX_MB=${LOG_MAX_MB:-${WINE_LOG_MAX_MB:-50}}
+LOG_KEEP=${LOG_KEEP:-${WINE_LOG_KEEP:-3}}
+GAME_LOG="$LOG_DIR/game.log"
 GAME_PORT=${GAME_PORT:-18567}
 AUTO_UPDATE=${AUTO_UPDATE:-1}
 
@@ -33,10 +39,49 @@ else
 fi
 export TZ
 
-mkdir -p "$STATE_DIR" "$WINE_LOG_DIR" "$XDG_RUNTIME_DIR"
+mkdir -p "$STATE_DIR" "$LOG_DIR" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 
-log() { local l="[$(date '+%F %T')] $*"; echo "$l"; echo "$l" >> "$WINE_LOG"; }
+# logpipe <file> [stamp] [dropseh] [echo]: copy stdin to <file>, rotated at LOG_MAX_MB with
+# LOG_KEEP old files (<file>.1 ...), so logs/ never grows past MAX_MB x (KEEP + 1) per file.
+#   stamp    prefix every line with [YYYY-MM-DD HH:MM:SS]
+#   dropseh  drop Wine's NtGetContextThread dumps (WINEDEBUG +seh: thousands per hour)
+#   echo     also write to stdout
+logpipe() {
+  LP_FILE="$1" LP_OPTS="${*:2}" LP_MAX="$LOG_MAX_MB" LP_KEEP="$LOG_KEEP" python3 -u -c '
+import os, sys, time
+path, opts = os.environ["LP_FILE"], os.environ["LP_OPTS"].split()
+limit, keep = int(os.environ["LP_MAX"]) * 1024 * 1024, max(1, int(os.environ["LP_KEEP"]))
+def rotate():
+    for i in range(keep - 1, 0, -1):
+        if os.path.exists(f"{path}.{i}"):
+            os.replace(f"{path}.{i}", f"{path}.{i + 1}")
+    os.replace(path, f"{path}.1")
+log = open(path, "ab")
+for line in sys.stdin.buffer:
+    if "dropseh" in opts and b"trace:seh:NtGetContextThread" in line:
+        continue
+    if "stamp" in opts:
+        line = time.strftime("[%Y-%m-%d %H:%M:%S] ").encode() + line
+    if log.tell() + len(line) > limit:
+        log.close(); rotate(); log = open(path, "ab")
+    log.write(line); log.flush()
+    if "echo" in opts:
+        sys.stdout.buffer.write(line); sys.stdout.flush()
+'
+}
+
+# Everything this script and the updater print: Docker log + logs/server.log
+exec > >(logpipe "$LOG_DIR/server.log" echo) 2>&1
+
+# Markers (start, exit code) also go into game.log, so a crash can be read in one file.
+log() { local l="[$(date '+%F %T')] $*"; echo "$l"; echo "$l" >> "$GAME_LOG"; }
+
+# Game output: logs/game.log only (timestamped); with GAME_OUTPUT_TO_DOCKER_LOGS=1 also stdout.
+game_output() {
+  if [ "${GAME_OUTPUT_TO_DOCKER_LOGS:-0}" = 1 ]; then logpipe "$GAME_LOG" stamp dropseh echo
+  else logpipe "$GAME_LOG" stamp dropseh; fi
+}
 
 stopping=0
 child=""
@@ -72,35 +117,8 @@ if [ ! -d "$WINEPREFIX/drive_c" ]; then
   wineserver -w
 fi
 
-# --- game output -------------------------------------------------------------------
-# Everything Wine and the game print goes to wine.log, each line with a timestamp. The
-# Docker log only shows this script and the updater, unless GAME_OUTPUT_TO_DOCKER_LOGS=1.
-# NtGetContextThread traces (WINEDEBUG +seh) are dropped: thousands per hour, no value.
-game_output() {
-  WINE_LOG="$WINE_LOG" python3 -u -c '
-import os, sys, time
-log = open(os.environ["WINE_LOG"], "ab")
-echo = os.environ.get("GAME_OUTPUT_TO_DOCKER_LOGS", "0") == "1"
-for line in sys.stdin.buffer:
-    if b"trace:seh:NtGetContextThread" in line:
-        continue
-    line = time.strftime("[%Y-%m-%d %H:%M:%S] ").encode() + line
-    log.write(line); log.flush()
-    if echo:
-        sys.stdout.buffer.write(line); sys.stdout.flush()
-'
-}
-
-# --- keep wine.log bounded ---------------------------------------------------------
-rotate_log() {
-  if [ -f "$WINE_LOG" ] && [ "$(stat -c %s "$WINE_LOG")" -gt $((WINE_LOG_MAX_MB * 1024 * 1024)) ]; then
-    mv -f "$WINE_LOG" "$WINE_LOG.1"
-  fi
-}
-
 cd "$GAME_DIR"
 while [ "$stopping" = "0" ]; do
-  rotate_log
   rm -f "$STATE_DIR/restart-requested"
 
   if [ "$AUTO_UPDATE" = "1" ]; then
