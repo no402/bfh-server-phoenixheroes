@@ -20,7 +20,8 @@ STATE_DIR="$GAME_DIR/.bfh-update"
 # Logs live in /logs (= logs/ in the install directory), one file per source:
 #   server.log  this script and the updater - the same as "docker compose logs"
 #   game.log    everything Wine and the game print
-# (bfhctl on the host writes logs/bfhctl.log.) The game's own logs stay in game/.
+# (bfhctl on the host writes bfhctl.log in the install directory.) The game's own logs stay
+# in game/.
 LOG_DIR=/logs
 [ -d "$LOG_DIR" ] && [ -w "$LOG_DIR" ] || LOG_DIR="$GAME_DIR/Logs"
 LOG_MAX_MB=${LOG_MAX_MB:-${WINE_LOG_MAX_MB:-50}}

@@ -28,7 +28,7 @@ services:
     volumes:
       - ./game:/game:rw                     # game files, settings, logs
       - wineprefix:/data:rw                 # Wine prefix, created on first start
-      - ./logs:/logs:rw                     # server.log, game.log (bfhctl.log from the host)
+      - ./logs:/logs:rw                     # server.log, game.log (bfhctl.log stays outside)
 
     ports:
       - "${BIND_IP:-0.0.0.0}:${GAME_PORT:-18567}:${GAME_PORT:-18567}/udp"
@@ -67,7 +67,9 @@ services:
       test: ["CMD", "pgrep", "-f", "BFHeroes.exe"]
       interval: 30s
       timeout: 5s
-      start_period: 180s
+      # Healthy as soon as the game runs. Until then a game update may still be downloading, so
+      # it is not "unhealthy" before the 15 min that bfhctl waits after an upgrade.
+      start_period: 15m
       retries: 3
 
 volumes:

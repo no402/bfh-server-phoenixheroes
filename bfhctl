@@ -3,25 +3,29 @@
 # Run it in the install directory (or set BFH_DIR). Everything that would drop players
 # waits for the round end or an empty server first; --now skips the wait.
 #
-#   ./bfhctl status            container, revision, player traffic
-#   ./bfhctl apply [--now]     activate a new image or changed .env (only if something changed)
-#   ./bfhctl restart [--now]   restart the server
-#   ./bfhctl stop [--now]      stop the server
-#   ./bfhctl start             start the server
-#   ./bfhctl logs              follow the server output
-#   ./bfhctl upgrade [--now]   install the latest release of this package (switch at round end)
-#   ./bfhctl upgrade --check   only show installed and latest release
+#   sudo ./bfhctl status            container, revision, player traffic
+#   sudo ./bfhctl apply [--now]     activate a new image or changed .env (only if something changed)
+#   sudo ./bfhctl restart [--now]   restart the server
+#   sudo ./bfhctl stop [--now]      stop the server
+#   sudo ./bfhctl start             start the server
+#   sudo ./bfhctl logs              follow the server output
+#   sudo ./bfhctl upgrade [--now]   install the latest release of this package (switch at round end)
+#   sudo ./bfhctl upgrade --check   only show installed and latest release
 #
-# apply/restart/stop run detached (they survive a closed SSH session) and log to
-# logs/bfhctl.log in the install directory.
+# Root is needed because .env holds the server key (mode 600) and every command reads it.
+#
+# apply/restart/stop run detached (they survive a closed SSH session) and log to bfhctl.log in
+# the install directory. Only one of them waits at a time: a newer command replaces it.
 set -euo pipefail
 export BUILDX_NO_DEFAULT_ATTESTATIONS=1   # same files -> same image ID (see install.sh)
 
 SELF=$(readlink -f "$0")            # absolute, so detach still finds us after cd
 cd "${BFH_DIR:-$(dirname "$SELF")}"
 [ -f compose.yml ] && [ -f .env ] || { echo "not an install directory: $(pwd)" >&2; exit 1; }
-LOG=logs/bfhctl.log
-mkdir -p logs
+[ -r .env ] || { echo "cannot read .env - run as root: sudo ./bfhctl ${1:-status}" >&2; exit 1; }
+# Not in logs/: the container can write there, and root must not append to a file that the
+# game's user could replace with a symlink.
+LOG=bfhctl.log
 SVC=bfh
 
 # Every line names its server: with several servers on one host each has its own
@@ -77,6 +81,7 @@ wait_idle() {
   elif host_wait_idle; then
     return 0
   fi
+  check_job          # the server was stopped by a newer --now command: say that instead
   # never restart mid-round because the wait failed; --now skips the wait on purpose
   say "ERROR: could not wait for round end - nothing changed. Use --now to do it immediately."
   exit 1
@@ -91,14 +96,21 @@ health() {                                 # healthy | starting | unhealthy | re
   [ -n "$c" ] || { echo missing; return; }
   docker inspect -f '{{if or .State.Restarting (gt .RestartCount 0)}}restarting{{else if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$c"
 }
+# switch [option]: docker compose up -d [option], then the check above. When "up" itself fails
+# there is nothing to wait for: straight to the rollback.
+switch() {
+  if docker compose up -d "$@"; then verify_or_rollback; else verify_or_rollback "docker compose up failed"; fi
+}
 verify_or_rollback() {
-  local st i img
-  say "checking the new server ..."
-  for i in $(seq 1 90); do                  # up to 15 min (a game update may run first)
-    sleep 10; st=$(health)
-    case "$st" in healthy|unhealthy|restarting|exited|dead|missing) break ;; esac
-  done
-  if [ "$st" = healthy ]; then sleep 60; st=$(health); fi
+  local st=${1:-} i
+  if [ -z "$st" ]; then
+    say "checking the new server ..."
+    for i in $(seq 1 90); do                # up to 15 min (a game update may run first)
+      sleep 10; st=$(health) || st=missing
+      case "$st" in healthy|unhealthy|restarting|exited|dead|missing) break ;; esac
+    done
+    if [ "$st" = healthy ]; then sleep 60; st=$(health) || st=missing; fi
+  fi
   if [ "$st" = healthy ]; then
     rm -f .previous/pending; say "healthy - done"; return 0
   fi
@@ -113,15 +125,41 @@ verify_or_rollback() {
     docker build --quiet -t "$(docker compose config --images "$SVC" | head -1)" . >/dev/null
   fi
   rm -f .previous/pending
-  docker compose up -d
+  docker compose up -d || { say "ERROR: the previous version did not start either - see: docker compose logs"; return 1; }
   say "rolled back - the server runs the previous version again. Please report the failed upgrade."
   return 1
 }
 
+# One switch at a time. The lock is held while the server is switched and checked, not while a
+# job waits for the round end (install.sh takes it as well). Of several waiting jobs only the
+# newest acts: its id is in $JOB, and a --now command removes it.
+LOCK=.bfhctl.lock
+JOB=.bfhctl.job
+check_job() {                               # a waiting job ends here when it was replaced
+  [ -z "${BFHCTL_JOB:-}" ] || [ "$(cat "$JOB" 2>/dev/null)" = "$BFHCTL_JOB" ] \
+    || { say "replaced by a newer command - nothing done"; exit 0; }
+}
+claim() {
+  exec 9> "$LOCK"
+  if [ -n "${BFHCTL_JOB:-}" ]; then flock 9; check_job
+  elif ! flock -w 10 9; then                # a job that has just started holds it for a moment
+    echo "The server is being switched or checked right now. Try again when that is done: tail -f $(pwd)/$LOG" >&2
+    exit 1
+  fi
+}
+# schedule <command>: with --now go on at once, else detached at the next round end.
+schedule() {
+  if [ $now = 1 ]; then rm -f "$JOB"; return 0; fi
+  detach "$1"
+  exec 9>&-; wait_idle; claim
+}
+
 # Re-run this script detached so it survives the SSH session ending.
 detach() {
-  if [ -z "${BFHCTL_DETACHED:-}" ]; then
-    BFHCTL_DETACHED=1 BFH_DIR="$(pwd)" nohup setsid "$SELF" "$@" >> "$LOG" 2>&1 < /dev/null &
+  if [ -z "${BFHCTL_JOB:-}" ]; then
+    local id="$$-$(date +%s)"
+    echo "$id" > "$JOB"
+    BFHCTL_JOB="$id" BFH_DIR="$(pwd)" nohup setsid "$SELF" "$@" >> "$LOG" 2>&1 < /dev/null 9>&- &
     echo "Scheduled: '$*' runs at the next round end (or when the server is empty)."
     echo "Follow it with: tail -f $(pwd)/$LOG"
     exit 0
@@ -152,19 +190,25 @@ case "$cmd" in
     docker compose ps
     running && docker compose exec -T "$SVC" bfh-update status || true ;;
   apply)
+    claim
     if ! changed; then rm -f .previous/pending; echo "Nothing to apply - image and settings are already active."; exit 0; fi
     if ! running; then rm -f .previous/pending; docker compose up -d; exit 0; fi
-    [ $now = 1 ] || { detach apply; wait_idle; }
-    say "applying ..."; docker compose up -d; verify_or_rollback ;;
+    schedule apply
+    say "applying ..."; switch ;;
   restart)
-    if ! running; then docker compose up -d; exit 0; fi
-    [ $now = 1 ] || { detach restart; wait_idle; }
-    say "restarting ..."; docker compose up -d --force-recreate; say "done" ;;
+    claim
+    if ! running; then rm -f .previous/pending; docker compose up -d; exit 0; fi
+    schedule restart
+    say "restarting ..."; switch --force-recreate ;;
   stop)
-    [ $now = 1 ] || { detach stop; wait_idle; }
+    claim
+    schedule stop
     say "stopping ..."; docker compose stop; say "stopped" ;;
   start)
-    docker compose up -d ;;
+    claim
+    # "up -d" on a running server would switch to a waiting upgrade in the middle of a round
+    if running; then echo "Already running."; exit 0; fi
+    rm -f .previous/pending; docker compose up -d ;;
   logs)
     docker compose logs -f --tail 50 ;;
   upgrade)
@@ -180,7 +224,7 @@ case "$cmd" in
     [ $now = 1 ] && args+=(--now)
     bash "$inst" "${args[@]}" ;;
   -h|--help|help)
-    sed -n '2,16p' "$SELF" ;;
+    sed -n '2,18p' "$SELF" ;;
   *)
     echo "unknown command: $cmd (see ./bfhctl help)" >&2; exit 2 ;;
 esac

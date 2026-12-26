@@ -91,7 +91,8 @@ def patcher():
 
 
 def patched_hash(e):
-    """sha256 an installed file may have instead of the manifest's (only BFHeroes.exe)."""
+    """sha256 an installed file may have instead of the manifest's: only for EA's BFHeroes.exe,
+    the one the launcher patches. Any other version Phoenix may ship is installed as it is."""
     if rel_of(e).lower() == EXE:
         p = patcher()
         if e["sha256"] == p.EA:
@@ -271,7 +272,7 @@ def download(m, e, dest):
         fetch_lzma_range(url, e["offset"], e["length"], dest)
     if not file_ok(dest, e):   # plain HTTP for EA files - the checksum is the only guarantee
         raise RuntimeError(f"checksum mismatch for {rel} ({e['_src']})")
-    if rel.lower() == EXE:
+    if patched_hash(e):
         patch_exe(dest)
 
 
@@ -312,7 +313,7 @@ def stage(m, items):
         rel = rel_of(e)
         dest = os.path.join(d, rel)
         if file_ok(dest, e):
-            if rel.lower() == EXE:
+            if patched_hash(e):
                 patch_exe(dest)        # staged by an interrupted run: may still be EA's original
             continue
         os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -324,7 +325,7 @@ def stage(m, items):
 def ensure_exe_patched():
     """Also covers an EA original that got into the game folder some other way."""
     exe = game_index().get(EXE)
-    if exe:
+    if exe and sha256(exe) == patcher().EA:
         patch_exe(exe)
 
 
