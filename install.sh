@@ -154,6 +154,9 @@ else
   # settings added in newer releases: append with their default (TZ = host time zone)
   tz=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo UTC)
   added=""
+  # a .env edited by hand may lack the final newline: the first appended setting would
+  # otherwise end up on the same line as the last one
+  [ ! -s "$DIR/.env" ] || [ -z "$(tail -c1 "$DIR/.env")" ] || echo >> "$DIR/.env"
   while IFS= read -r line; do
     k=${line%%=*}
     case "$line" in [A-Z]*=*) ;; *) continue ;; esac
