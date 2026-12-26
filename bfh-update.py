@@ -26,7 +26,7 @@ Settings (environment, see .env.example):
   UPDATE_INTERVAL    seconds between checks in watch mode (default 3600)
   UPDATE_MAX_WAIT    give up waiting for round end after N seconds and restart anyway
                      (default 0 = wait as long as it takes)
-  CAMERA_FIX         1 = work around the exit 42 crash at round start (default 0)
+  CAMERA_FIX         1 = possible workaround for the exit 42 crash after a round (default 0)
   DAILY_RESTART      restart the game at these times, e.g. 05:00 or 05:00,17:00 (default:
                      off), as soon as the server is empty
 """
@@ -68,7 +68,7 @@ PROTECTED = {p.lower() for p in (
     "mods/bfheroes/Settings/modmanager.con",
 )}
 
-# Exit 42 workaround suggested by the Phoenix team: comment out the four gameLogic camera
+# Possible exit 42 workaround (Phoenix team idea, cause not confirmed): comment out the four gameLogic camera
 # commands in every level's server.zip (GameModes/*/*/GameLogicSettings.con).
 CAMERA = re.compile(rb"(?im)^([ \t]*)(gameLogic\.(?:setTeamSpawnCamera|setOverheadCamAtDeath|"
                     rb"setOverheadCamAtEndOfRound(?:Win|Lose)Team)\b)")
