@@ -28,6 +28,7 @@ services:
     volumes:
       - ./game:/game:rw                     # game files, settings, logs
       - wineprefix:/data:rw                 # Wine prefix, created on first start
+      - ./logs:/logs:rw                     # server.log, game.log (bfhctl.log from the host)
 
     ports:
       - "${BIND_IP:-0.0.0.0}:${GAME_PORT:-18567}:${GAME_PORT:-18567}/udp"
@@ -47,8 +48,8 @@ services:
       MAGMA_HOST: ${MAGMA_HOST:-phoenixheroes.net}
       WINEDEBUG: ${WINEDEBUG:--all}
       GAME_OUTPUT_TO_DOCKER_LOGS: ${GAME_OUTPUT_TO_DOCKER_LOGS:-0}
-      WINE_LOG_MAX_MB: ${WINE_LOG_MAX_MB:-50}
-      WINE_LOG_KEEP: ${WINE_LOG_KEEP:-3}
+      LOG_MAX_MB: ${LOG_MAX_MB:-50}
+      LOG_KEEP: ${LOG_KEEP:-3}
 
     # The engine is single-threaded: about one core per server, ~450 MB RAM.
     cpus: ${CPUS:-2.0}

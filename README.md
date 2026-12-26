@@ -79,13 +79,13 @@ What an upgrade does:
 3. Replaces only the package files. `.env` (new settings are appended), `compose.override.yml`
    and `game/` are kept.
 4. Switches at the next round end, then waits until the server is healthy. If it is not,
-   it goes back to the previous version automatically (`bfhctl.log` says so).
+   it goes back to the previous version automatically (`logs/bfhctl.log` says so).
 
 ## Everyday use
 
 Run `bfhctl` in the install directory. Everything that would drop players waits for the
 round end or an empty server (`--now` skips the wait) and runs detached, so you can close
-the SSH session; progress goes to `bfhctl.log`.
+the SSH session; progress goes to `logs/bfhctl.log`.
 
 ```sh
 ./bfhctl status              # container, revision, player traffic
@@ -110,8 +110,8 @@ console.
 | `BIND_IP` | all | listen on one address only |
 | `CAMERA_FIX` | `0` | workaround for the occasional "exit 42" crash after a round |
 | `CPUS` / `MEM_LIMIT` | `2.0` / `1536m` | resources per server |
-| `WINEDEBUG` | `-all` | Wine output in `wine.log`: `-all` off, `err+all` errors only, `err+all,+seh` crash details |
-| `WINE_LOG_MAX_MB` / `WINE_LOG_KEEP` | `50` / `3` | `wine.log` is rotated at this size, this many old files kept |
+| `WINEDEBUG` | `-all` | Wine output in `logs/game.log`: `-all` off, `err+all` errors only, `err+all,+seh` crash details |
+| `LOG_MAX_MB` / `LOG_KEEP` | `50` / `3` | every file in `logs/` is rotated at this size, this many old files kept |
 | `GAME_OUTPUT_TO_DOCKER_LOGS` | `0` | also show the game output in `docker compose logs` |
 
 All settings with explanations: [`.env.example`](.env.example).
@@ -149,13 +149,26 @@ Settings that the package knows about (port, time zone, restarts, ...) belong in
 
 ## Common tasks
 
+Logs are in `logs/` in the install directory, one file per source, each rotated at
+`LOG_MAX_MB` (50 MB, `LOG_KEEP` = 3 old files kept):
+
+| File | Content |
+|---|---|
+| `logs/server.log` | start, game updates, restarts, exit codes (= `docker compose logs`) |
+| `logs/game.log` | everything Wine and the game print, timestamped |
+| `logs/bfhctl.log` | scheduled restarts, applies, upgrades and their health checks |
+
+The game's own logs (rounds, modmanager, backend) stay in `game/`.
+
+
 All commands in the install directory (`cd /opt/bfh-server`).
 
 | Task | Command |
 |---|---|
 | Is it running, which revision? | `./bfhctl status` |
-| What did the server do? | `docker compose logs -f --tail 100` (start, updates, restarts) |
-| What did the game print? | `tail -f game/Logs/wine/wine.log` |
+| What did the server do? | `tail -f logs/server.log` (start, updates, restarts - same as `docker compose logs`) |
+| What did the game print? | `tail -f logs/game.log` |
+| What did bfhctl do? | `tail -f logs/bfhctl.log` (scheduled restarts, applies, upgrades) |
 | Change a setting | `nano .env && ./bfhctl apply` |
 | Restart | `./bfhctl restart` (round end) / `./bfhctl restart --now` |
 | Upgrade this package | `sudo ./bfhctl upgrade` |
@@ -164,11 +177,11 @@ All commands in the install directory (`cd /opt/bfh-server`).
 **Capture a crash for the Phoenix team**
 
 1. In `.env` set `WINEDEBUG=err+all,+seh`, then `./bfhctl apply` (active at the next round
-   end). Wine now writes exception codes and addresses to `game/Logs/wine/wine.log`.
+   end). Wine now writes exception codes and addresses to `logs/game.log`.
 2. Wait for the crash. Docker restarts the server by itself; the exit code is in
    `docker compose logs` ("Server exited, exit code ...").
 3. Send the end of the log before the crash:
-   `grep -n "exit code" game/Logs/wine/wine.log | tail -1`, then the ~300 lines before
+   `grep -n "exit code" logs/game.log | tail -1`, then the ~300 lines before
    that line number. The log can contain your server key - search for it and remove it
    before sharing.
 4. Set `WINEDEBUG=-all` again and `./bfhctl apply`.
@@ -185,7 +198,7 @@ To see the game output in `docker compose logs` as well, set `GAME_OUTPUT_TO_DOC
   without untrusted shell users, or mount `/proc` with `hidepid=2`.
 - **Ranked** works as long as `BFHeroes.exe`, `dice_py.dll` and `pn_bfh.dll` are the files
   the updater installs. Like the launcher, it patches EA's `BFHeroes.exe` to load
-  `pn_bfh.dll` (`patch_ea_exe.py`, from the Phoenix team) - byte for byte the launcher's file.
+  `pn_bfh.dll` (`patches/patch_ea_exe.py`, from the Phoenix team) - byte for byte the launcher's file.
 - **Changed settings files from Phoenix** are saved as `<name>.upstream` next to yours.
 - **Undo the last game update:** set `AUTO_UPDATE=0`, then
   `./bfhctl stop --now && docker compose run --rm bfh bfh-update rollback && ./bfhctl start`.
@@ -212,7 +225,7 @@ sudo rm -rf /opt/bfh-server                          # game files, settings and 
 | `entrypoint.sh` | update, start, restart-for-update loop |
 | `bfh-update.py` | game updater, runs inside the container |
 | `bfhctl` | graceful restart / stop / apply / upgrade on the host |
-| `patch_ea_exe.py` | turns EA's `BFHeroes.exe` into the launcher's (Phoenix team) |
+| `patches/patch_ea_exe.py` | turns EA's `BFHeroes.exe` into the launcher's (Phoenix team) |
 | `SKILL.md` | operating guide for AI agents (same tasks as "Common tasks") |
 
 Nothing of the game is stored in this repository or in the image.

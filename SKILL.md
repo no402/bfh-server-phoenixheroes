@@ -15,7 +15,7 @@ upgrades.
   round end or an empty server. Use `--now` only when the user asks for it explicitly.
   Never `docker restart`, `docker compose down/up` or `docker kill` a running server.
 - **Never print the server key.** It is `SERVER_KEY` in `.env` and appears on the game's
-  command line (`ps`, `docker inspect`) and possibly in `game/Logs/wine/wine.log`. Read
+  command line (`ps`, `docker inspect`) and possibly in `logs/game.log`. Read
   `.env` keys only (`cut -d= -f1 .env`), never values; redact logs before sharing.
 - **Do not edit package files** (`compose.yml`, `Dockerfile`, `entrypoint.sh`, `bfhctl`,
   `bfh-update.py`, `install.sh`) - upgrades replace them. Settings go into `.env`, host
@@ -29,10 +29,10 @@ upgrades.
 |---|---|
 | Status, installed game revision | `./bfhctl status` |
 | Installed / latest package release | `./bfhctl upgrade --check` |
-| Container log (start, updates, restarts, exit codes) | `docker compose logs --tail 200` |
-| Game / Wine output, timestamped | `tail -n 200 game/Logs/wine/wine.log` |
+| Server log (start, updates, restarts, exit codes) | `tail -n 200 logs/server.log` |
+| Game / Wine output, timestamped | `tail -n 200 logs/game.log` |
 | Rounds played | `tail game/mm_ph_rounds.log` |
-| Progress of a scheduled restart/apply/upgrade | `tail -n 50 bfhctl.log` |
+| Progress of a scheduled restart/apply/upgrade | `tail -n 50 logs/bfhctl.log` |
 | Change a setting | edit `.env`, then `./bfhctl apply` |
 | Restart at round end | `./bfhctl restart` |
 | Upgrade the package | `sudo ./bfhctl upgrade` (switch at round end, automatic rollback if unhealthy) |
@@ -46,7 +46,7 @@ Map edits there are written to `game/mods/bfheroes/Settings/maplist.con` - back 
 
 1. `.env`: `WINEDEBUG=err+all,+seh`, then `./bfhctl apply`.
 2. After the next crash: `docker compose logs | grep "exit code"` gives exit code and time;
-   in `game/Logs/wine/wine.log` find the same "exit code" line and take the ~300 lines
+   in `logs/game.log` find the same "exit code" line and take the ~300 lines
    before it (look for `dispatch_exception code=... addr=...`).
 3. Redact the server key, then hand the excerpt to the user for the Phoenix team.
 4. `.env`: `WINEDEBUG=-all`, then `./bfhctl apply`.
@@ -56,6 +56,6 @@ Docker restarts the server automatically after any crash.
 
 ## When an upgrade failed
 
-`bfhctl.log` says "rolled back" - the server runs the previous version again (files in
+`logs/bfhctl.log` says "rolled back" - the server runs the previous version again (files in
 `.previous/`, image `<image>-previous`). Report the log lines around it; do not retry in
 a loop.
